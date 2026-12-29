@@ -1,0 +1,6 @@
+dist-ipa
+build
+Payload
+Madeira18-unsigned.ipa
+ios/App/App/public
+ios/DerivedData

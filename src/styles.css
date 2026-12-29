@@ -1,0 +1,139 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #121410;
+  --color-surface: #1c211c;
+  --color-raised: #262e27;
+  --color-fg: #e8f0e4;
+  --color-muted: #93a396;
+  --color-primary: #d4b36a;
+  --color-primary-fg: #1a160c;
+  --color-laurel: #7dbe6a;
+  --color-laurel-fg: #10210e;
+  --color-line: #343c34;
+  --font-sans: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces", ui-serif, Georgia, serif;
+  --radius-card: 1.25rem;
+}
+
+@layer base {
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  html,
+  body {
+    min-height: 100%;
+  }
+
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    background: var(--color-primary);
+    color: var(--color-primary-fg);
+  }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding-inline: 1.1rem;
+    border-radius: 999px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    transition: transform 160ms ease, opacity 160ms ease;
+  }
+
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .btn-primary {
+    background: var(--color-primary);
+    color: var(--color-primary-fg);
+  }
+
+  .btn-quiet {
+    background: var(--color-raised);
+    color: var(--color-fg);
+  }
+
+  .btn-laurel {
+    background: var(--color-laurel);
+    color: var(--color-laurel-fg);
+  }
+
+  .btn-line {
+    background: transparent;
+    color: var(--color-fg);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+
+  .icon-btn {
+    display: grid;
+    height: 2.75rem;
+    width: 2.75rem;
+    place-items: center;
+    border-radius: 999px;
+    background: var(--color-raised);
+    color: var(--color-fg);
+  }
+
+  .field {
+    width: 100%;
+    min-height: 2.75rem;
+    border-radius: 0.9rem;
+    background: var(--color-bg);
+    color: var(--color-fg);
+    border: 1px solid var(--color-line);
+    padding-inline: 0.9rem;
+    padding-block: 0.55rem;
+  }
+
+  .field::placeholder {
+    color: var(--color-muted);
+  }
+
+  .btn:focus-visible,
+  .field:focus-visible,
+  .icon-btn:focus-visible,
+  .row-btn:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  .row-btn {
+    background: transparent;
+    color: inherit;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    text-align: left;
+  }
+
+  .safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition: none;
+  }
+}

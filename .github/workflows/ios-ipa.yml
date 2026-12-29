@@ -1,0 +1,22 @@
+name: iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build unsigned IPA
+        run: sh scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Madeira18-unsigned-ipa
+          path: Madeira18-unsigned.ipa
+          if-no-files-found: error

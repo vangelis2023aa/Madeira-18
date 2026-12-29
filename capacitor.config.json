@@ -1,0 +1,8 @@
+{
+  "appId": "app.madeira.ios18",
+  "appName": "Madeira 18",
+  "webDir": "dist-ipa",
+  "ios": {
+    "contentInset": "automatic"
+  }
+}
