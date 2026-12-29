@@ -1,0 +1,57 @@
+# Context for Madeira iOS 18 port
+
+This file summarizes the ongoing work so a new chat in Grok Build (or any other tool) can continue without the previous conversation.
+
+## Goal
+
+Port the full Madeira engine (Wine + FEX + DXMT) to **iOS 18** using the classic attach-detach JIT path:
+
+- One-shot StikDebug attach sets `CS_DEBUGGED`, then detaches.
+- Use `MAP_JIT` + `pthread_jit_write_protect_np`.
+- Do **not** send or require the persistent `madeira-jit.js` script (that is the iOS 26 TXM / BRK path).
+
+UI is secondary. The engine and features should match the original Madeira as closely as possible.
+
+## User constraints
+
+- Repo: https://github.com/vangelis2023aa/Madeira-18.git
+- Hardware: Intel Mac on macOS Ventura with an older Xcode (cannot easily build the full engine locally).
+- Also has an M2 iPad.
+- Prefers building via GitHub Actions on a Mac runner.
+
+## What is already prepared
+
+In this repo (or the files we prepared to add):
+
+- `patches/ios18-classic-jit.py` — applies the iOS 18 classic JIT changes to a Madeira checkout:
+  - Lowers `IPHONEOS_DEPLOYMENT_TARGET = 26.0` to `18.0`.
+  - Rewrites `@available(iOS 26` to `@available(iOS 18` so Xcode 16 can compile.
+  - Replaces `jit26_prepare_region` BRK path with `mmap(MAP_JIT)` + `pthread_jit_write_protect_np`.
+  - Updates `StikJITHelper.swift` so `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
+- `.github/workflows/engine-ipa.yml` — GitHub Actions workflow that:
+  - Checks out this repo (to get the patch).
+  - Clones `https://github.com/willfaust/Madeira.git`.
+  - Runs the patch.
+  - Installs build deps with Homebrew.
+  - Runs `tools/build-ipa.sh` on `macos-15`.
+  - Uploads `Madeira.ipa` as the artifact `Madeira18-engine-ipa`.
+  - Trigger: `workflow_dispatch` only. Timeout 360 minutes.
+- `README.md` — instructions for running the workflow and sideloading.
+
+## Next steps (suggested)
+
+1. Make sure the three items above are committed and pushed to the `Madeira-18` repo.
+2. On GitHub, open **Actions** → **Build Madeira engine for iOS 18** → **Run workflow**.
+3. The first run will take several hours (compiles LLVM, FEX, Wine, DXMT, etc.).
+4. Download the artifact when it finishes and sideload with SideStore / AltStore / Sideloadly.
+5. Test Enable JIT (should be one-shot attach-detach, no script) and launch a game.
+
+## Notes / risks
+
+- Upstream Madeira’s own CI uses a custom `xcode-27` runner. We are using standard `macos-15` (Xcode 16). The patch tries to make that work; the first run may still fail on something and need a follow-up fix.
+- Free GitHub macOS minutes are limited and cost 10×. Keep the repo public and only run the workflow when needed.
+- The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for iOS 26. This patch forces the classic path back.
+
+## Original request (short)
+
+“Make this app support iOS 18, with iOS 18 JIT too instead of 26 JIT (doesn’t need scripts)” + keep all the original Madeira features + produce a sideloadable IPA, preferably via GitHub Actions.
