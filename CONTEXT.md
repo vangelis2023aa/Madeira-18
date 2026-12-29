@@ -25,15 +25,15 @@ In this repo (or the files we prepared to add):
 
 - `patches/ios18-classic-jit.py` — applies the iOS 18 classic JIT changes to a Madeira checkout:
   - Lowers `IPHONEOS_DEPLOYMENT_TARGET = 26.0` to `18.0`.
-  - Rewrites `@available(iOS 26` to `@available(iOS 18` so Xcode 16 can compile.
-  - Replaces `jit26_prepare_region` BRK path with `mmap(MAP_JIT)` + `pthread_jit_write_protect_np`.
+  - Leaves `@available(iOS 26` unchanged so iOS 26-only APIs stay gated. The workflow compiles with Xcode 27.
+  - Replaces `jit26_prepare_region` BRK path with `mmap(MAP_JIT)` and a CS_DEBUGGED anonymous fallback, then `vm_protect` RX. The iOS SDK marks `pthread_jit_write_protect_np` unavailable, so the pool stays dual-mapped through the existing `vm_remap` RW alias.
   - Updates `StikJITHelper.swift` so `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
 - `.github/workflows/engine-ipa.yml` — GitHub Actions workflow that:
   - Checks out this repo (to get the patch).
   - Clones `https://github.com/willfaust/Madeira.git`.
   - Runs the patch.
   - Installs build deps with Homebrew.
-  - Runs `tools/build-ipa.sh` on `macos-15`.
+  - Runs `tools/build-ipa.sh` on `xcode-27` (Xcode 27 / iOS 27 SDK). The IPA still targets iOS 18.
   - Uploads `Madeira.ipa` as the artifact `Madeira18-engine-ipa`.
   - Trigger: `workflow_dispatch` only. Timeout 360 minutes.
 - `README.md` — instructions for running the workflow and sideloading.
@@ -48,7 +48,7 @@ In this repo (or the files we prepared to add):
 
 ## Notes / risks
 
-- Upstream Madeira’s own CI uses a custom `xcode-27` runner. We are using standard `macos-15` (Xcode 16). The patch tries to make that work; the first run may still fail on something and need a follow-up fix.
+- Upstream Madeira’s own CI uses `xcode-27`. This workflow uses the same runner so the iOS 27 SDK is present. The first run may still fail on disk, time, or a later compile step and need a follow-up fix.
 - Free GitHub macOS minutes are limited and cost 10×. Keep the repo public and only run the workflow when needed.
 - The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for iOS 26. This patch forces the classic path back.
 

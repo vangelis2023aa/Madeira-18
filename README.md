@@ -15,7 +15,7 @@ This repository builds the real Madeira engine (Wine, FEX, DXMT) for iOS 18, usi
 2. Open **Actions**.
 3. Open **Build Madeira engine for iOS 18**.
 4. Click **Run workflow**.
-5. Wait. The first run compiles LLVM, FEX, Wine and DXMT and can take several hours. Later runs reuse caches and are shorter.
+5. Wait. The first run compiles LLVM, FEX, Wine and DXMT and can take several hours. Later runs reuse caches and are shorter. The Mac runner uses Xcode 27 so the engine can compile; the IPA still targets iOS 18.
 6. When the run is green, open it and download the artifact **Madeira18-engine-ipa**.
 
 If the run fails, open the failed step and copy the last error. That log is what is needed to fix the next run.
@@ -29,8 +29,9 @@ In Madeira, use **Enable JIT**. It asks StikDebug to attach once and detach. It 
 ## What this changes from upstream Madeira
 
 - Deployment target of the JIT helper is 18.0 instead of 26.0.
-- The pool is created with MAP_JIT and pthread_jit_write_protect_np instead of a breakpoint the debugger must answer.
+- The pool is created with MAP_JIT, or anonymous pages when MAP_JIT is refused, then marked executable. A breakpoint the debugger must answer is not used.
 - StikDebug is opened without madeira-jit.js.
 - CS_DEBUGGED alone is treated as ready, which is the state left after a one-shot detach on iOS 18.
+- iOS 26 availability checks stay in place, so iOS 26-only features stay off on iOS 18.
 
 The rest of the engine is upstream Madeira. This has not been run on a device from this workflow yet. The first green build is the thing to sideload and test.
