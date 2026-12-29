@@ -1,22 +1,36 @@
 # Madeira for iOS 18
 
-This is the folder you put on GitHub. You do not need to change anything inside it.
+This repository builds the real Madeira engine (Wine, FEX, DXMT) for iOS 18, using the classic attach-detach JIT path. No madeira-jit.js script is sent.
 
-## Put it on GitHub
+## What you need
 
-1. Unzip the download. You should see this folder, named `Madeira-iOS18`.
-2. Install [GitHub Desktop](https://desktop.github.com) and sign in.
-3. In GitHub Desktop, choose **File → Add local repository…** and pick this folder.
-4. Click **Publish repository**. Leave it **public**. A private repo often cannot run the Mac build for free.
-5. On the GitHub website, open the repository, then **Actions**.
-6. If GitHub asks you to turn Actions on, allow it.
-7. Open **iOS IPA** and click **Run workflow**.
-8. Wait until the green check appears. Open that run and download the artifact named **Madeira18-unsigned-ipa**.
+- A **public** GitHub repository. Private repos usually cannot run the free Mac build.
+- An iPhone or iPad on **iOS 18**.
+- StikDebug, plus WireGuard or LocalDevVPN, for the one-shot debugger attach.
+- SideStore, AltStore, Sideloadly, or Plume to install the IPA.
 
-## Install the IPA on your iPhone
+## Build the IPA
 
-Use SideStore, AltStore, Sideloadly, or Plume with your Apple ID. A free Apple ID lasts 7 days. Refresh it with the same app. Your games and saves stay.
+1. On GitHub, open this repository.
+2. Open **Actions**.
+3. Open **Build Madeira engine for iOS 18**.
+4. Click **Run workflow**.
+5. Wait. The first run compiles LLVM, FEX, Wine and DXMT and can take several hours. Later runs reuse caches and are shorter.
+6. When the run is green, open it and download the artifact **Madeira18-engine-ipa**.
 
-The phone must be on **iOS 18**. This build does not use the iOS 26 debugger script.
+If the run fails, open the failed step and copy the last error. That log is what is needed to fix the next run.
 
-The archive is the Madeira desk. It does not include Wine, FEX, or DXMT, so it will not run Windows games by itself.
+## Install
+
+Sideload the IPA with your Apple ID. A free Apple ID lasts 7 days. Refresh it with the same app. Your games and saves stay.
+
+In Madeira, use **Enable JIT**. It asks StikDebug to attach once and detach. It does not send the iOS 26 script. Then open a game.
+
+## What this changes from upstream Madeira
+
+- Deployment target of the JIT helper is 18.0 instead of 26.0.
+- The pool is created with MAP_JIT and pthread_jit_write_protect_np instead of a breakpoint the debugger must answer.
+- StikDebug is opened without madeira-jit.js.
+- CS_DEBUGGED alone is treated as ready, which is the state left after a one-shot detach on iOS 18.
+
+The rest of the engine is upstream Madeira. This has not been run on a device from this workflow yet. The first green build is the thing to sideload and test.
