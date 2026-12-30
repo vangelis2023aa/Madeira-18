@@ -49,7 +49,9 @@ jobs:
       - name: Apply iOS 18 classic JIT patch
         run: |
           python3 patches/ios18-classic-jit.py madeira-src
+          python3 patches/ios18-xcode26-sdk.py madeira-src
           grep -n "MAP_JIT" madeira-src/app/Madeira/JITAllocator.c
+          grep -n "UISceneAccessory is missing from the iOS 26 SDK" madeira-src/app/Madeira/MadeiraApp.swift
           grep -n "IPHONEOS_DEPLOYMENT_TARGET" madeira-src/app/Madeira.xcodeproj/project.pbxproj
           grep -n "Do not send madeira-jit.js" madeira-src/app/Madeira/StikJITHelper.swift
           grep -R --include='*.swift' --include='*.m' -n "@available(iOS 26" madeira-src/app
@@ -83,6 +85,10 @@ jobs:
         run: |
           # tools/build-ipa.sh skips this farm on GitHub Actions and expects CI to
           # have produced app/Madeira/i386-windows already.
+          if [[ -s app/Madeira/i386-windows/ntdll.dll ]]; then
+            echo "Using cached i386-windows/ntdll.dll"
+            exit 0
+          fi
           export PATH="$(brew --prefix bison)/bin:$PATH"
           tools/build/setup-llvm-mingw.sh
           xcodebuild -downloadComponent MetalToolchain
