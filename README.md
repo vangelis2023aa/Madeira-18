@@ -15,7 +15,7 @@ This repository builds the real Madeira engine (Wine, FEX, DXMT) for iOS 18. Dev
 2. Open **Actions**.
 3. Open **Build Madeira engine for iOS 18**.
 4. Click **Run workflow**.
-5. Wait. The first run compiles LLVM, FEX, Wine and DXMT and can take several hours. Later runs reuse caches and are shorter. The Mac runner uses Xcode 26 so the engine can compile; the IPA still targets iOS 18.
+5. Wait. The first run compiles LLVM, FEX, Wine and DXMT and can take several hours. Later runs reuse caches and are shorter. The Mac runner selects Xcode 26 so the engine can compile; the IPA still targets iOS 18.
 6. When the run is green, open it and download the artifact **Madeira18-engine-ipa**.
 
 If the run fails, open the failed step and copy the last error. That log is what is needed to fix the next run.
