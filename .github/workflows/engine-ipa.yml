@@ -5,12 +5,11 @@ on:
 
 # Public repo required: a private repo burns paid macOS minutes.
 # This job is long. First run can take several hours.
-# macos-15 includes Xcode 26.3 with the iOS 26 SDK. The IPA still targets
-# iOS 18. macos-26 and xcode-27 match newer CI images, but those hosted
-# jobs were not being acquired.
+# macos-26-intel ships Xcode 26.6. The IPA still targets iOS 18.
+# Apple Silicon labels macos-15, macos-26 and xcode-27 were not acquired.
 jobs:
   engine:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -22,7 +21,7 @@ jobs:
       - name: Show toolchain
         run: |
           ls /Applications | grep -i xcode
-          sudo xcode-select -s /Applications/Xcode_26.3.app
+          sudo xcode-select -s /Applications/Xcode.app
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           rustc --version || true
@@ -32,10 +31,9 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
             /usr/local/share/powershell /Users/runner/Library/Android \
-            /Applications/Xcode_16.app /Applications/Xcode_16.1.app \
-            /Applications/Xcode_16.2.app /Applications/Xcode_16.3.app \
-            /Applications/Xcode_16.4.app /Applications/Xcode_26.0.1.app \
-            /Applications/Xcode_26.1.1.app /Applications/Xcode_26.2.app || true
+            /Applications/Xcode_26.0.1.app /Applications/Xcode_26.1.1.app \
+            /Applications/Xcode_26.2.app /Applications/Xcode_26.3.app \
+            /Applications/Xcode_26.4.1.app /Applications/Xcode_26.5.app || true
           df -h
 
       - name: Clone Madeira
