@@ -5,11 +5,12 @@ on:
 
 # Public repo required: a private repo burns paid macOS minutes.
 # This job is long. First run can take several hours.
-# macos-26-intel ships Xcode 26.6. The IPA still targets iOS 18.
-# Apple Silicon labels macos-15, macos-26 and xcode-27 were not acquired.
+# macos-26 ships Xcode 26.6 on Apple Silicon. The IPA still targets iOS 18.
+# The earlier Intel run spent hours in Homebrew; this job uses the Apple
+# Silicon runner that previously finished the engine IPA.
 jobs:
   engine:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"

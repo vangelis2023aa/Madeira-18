@@ -33,7 +33,7 @@ In this repo (or the files we prepared to add):
   - Clones `https://github.com/willfaust/Madeira.git`.
   - Runs the patch.
   - Installs build deps with Homebrew.
-  - Runs `tools/build-ipa.sh` on `macos-26-intel` with Xcode 26.6. The IPA still targets iOS 18. Apple Silicon hosted jobs were not acquired on 2026-12-30.
+  - Runs `tools/build-ipa.sh` on `macos-26` (Apple Silicon, Xcode 26.6). The IPA still targets iOS 18.
   - Uploads `Madeira.ipa` as the artifact `Madeira18-engine-ipa`.
   - Trigger: `workflow_dispatch` only. Timeout 360 minutes.
 - `README.md` — instructions for running the workflow and sideloading.
@@ -48,7 +48,7 @@ In this repo (or the files we prepared to add):
 
 ## Notes / risks
 
-- Upstream Madeira’s own CI uses `xcode-27`. Hosted Apple Silicon Mac jobs were not acquired on 2026-12-30, so this workflow uses `macos-26-intel` with Xcode 26.6. The first run compiled the app, then failed because GitHub Actions skips the 32-bit Windows DLL farm unless CI builds it first.
+- Upstream Madeira’s own CI uses `xcode-27`. Hosted Apple Silicon Mac jobs were not acquired earlier on 2026-12-30, so one run used `macos-26-intel`; that Intel job sat in Homebrew for hours, and the workflow is back on `macos-26`. The first run compiled the app, then failed because GitHub Actions skips the 32-bit Windows DLL farm unless CI builds it first.
 - Free GitHub macOS minutes are limited and cost 10×. Keep the repo public and only run the workflow when needed.
 - The first iOS 18 IPA used the classic path on every device. Enable JIT succeeded on an iPad14,5 / iPadOS 18.7.8, then F1 2020 crashed executing the unblessed trampoline at the start of the JIT pool. That M2 iPad has TXM, so the classic path is kept only when TXM is absent.
 - The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for TXM.
