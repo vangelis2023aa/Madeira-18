@@ -33,7 +33,7 @@ In this repo (or the files we prepared to add):
   - Clones `https://github.com/willfaust/Madeira.git`.
   - Runs the patch.
   - Installs build deps with Homebrew.
-  - Runs `tools/build-ipa.sh` on `xcode-27` (Xcode 27 / iOS 27 SDK). The IPA still targets iOS 18.
+  - Runs `tools/build-ipa.sh` on `macos-26` (Xcode 26). The IPA still targets iOS 18.
   - Uploads `Madeira.ipa` as the artifact `Madeira18-engine-ipa`.
   - Trigger: `workflow_dispatch` only. Timeout 360 minutes.
 - `README.md` — instructions for running the workflow and sideloading.
@@ -48,7 +48,7 @@ In this repo (or the files we prepared to add):
 
 ## Notes / risks
 
-- Upstream Madeira’s own CI uses `xcode-27`. This workflow uses the same runner so the iOS 27 SDK is present. The first run may still fail on disk, time, or a later compile step and need a follow-up fix.
+- Upstream Madeira’s own CI uses `xcode-27`. Hosted `xcode-27` jobs were not acquired, so this workflow uses `macos-26` with Xcode 26. The first run compiled the app, then failed because GitHub Actions skips the 32-bit Windows DLL farm unless CI builds it first.
 - Free GitHub macOS minutes are limited and cost 10×. Keep the repo public and only run the workflow when needed.
 - The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for iOS 26. This patch forces the classic path back.
 
