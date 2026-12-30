@@ -64,6 +64,7 @@ jobs:
             madeira-src/FEX/build-ios
             madeira-src/wine/build-macos
             madeira-src/wine/build-arm64ec
+            madeira-src/wine/build-i386
             madeira-src/build/gnutls-ios/obj
             madeira-src/build/ffmpeg/obj
             madeira-src/build/freetype-ios/build
@@ -71,6 +72,18 @@ jobs:
           key: madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-${{ github.run_id }}
           restore-keys: |
             madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-
+
+      - name: Build 32-bit Windows DLLs
+        working-directory: madeira-src
+        run: |
+          # tools/build-ipa.sh skips this farm on GitHub Actions and expects CI to
+          # have produced app/Madeira/i386-windows already.
+          export PATH="$(brew --prefix bison)/bin:$PATH"
+          tools/build/setup-llvm-mingw.sh
+          xcodebuild -downloadComponent MetalToolchain
+          tools/build/build-shader-headers.sh
+          build/wine-i386/build.sh
+          test -s app/Madeira/i386-windows/ntdll.dll
 
       - name: Build the IPA
         working-directory: madeira-src
@@ -88,6 +101,23 @@ jobs:
           print("IPA entries", len(names))
           print("Info.plist", info)
           PY
+
+      - name: Save native caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            madeira-src/toolchains
+            madeira-src/FEX/build-ios
+            madeira-src/wine/build-macos
+            madeira-src/wine/build-arm64ec
+            madeira-src/wine/build-i386
+            madeira-src/build/gnutls-ios/obj
+            madeira-src/build/ffmpeg/obj
+            madeira-src/build/freetype-ios/build
+            madeira-src/app/Madeira/i386-windows
+          key: madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-${{ github.run_id }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
