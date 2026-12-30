@@ -46,14 +46,15 @@ jobs:
           . tools/build/rpmalloc-mirror.sh
           git submodule update --init --recursive
 
-      - name: Apply iOS 18 classic JIT patch
+      - name: Apply iOS 18 JIT patch
         run: |
           python3 patches/ios18-classic-jit.py madeira-src
           python3 patches/ios18-xcode26-sdk.py madeira-src
+          grep -n "jit_needs_txm_prepare" madeira-src/app/Madeira/JITAllocator.c
           grep -n "MAP_JIT" madeira-src/app/Madeira/JITAllocator.c
           grep -n "UISceneAccessory is missing from the iOS 26 SDK" madeira-src/app/Madeira/MadeiraApp.swift
           grep -n "IPHONEOS_DEPLOYMENT_TARGET" madeira-src/app/Madeira.xcodeproj/project.pbxproj
-          grep -n "Do not send madeira-jit.js" madeira-src/app/Madeira/StikJITHelper.swift
+          grep -n "TXM on iOS 18 still needs madeira-jit.js" madeira-src/app/Madeira/StikJITHelper.swift
           grep -R --include='*.swift' --include='*.m' -n "@available(iOS 26" madeira-src/app
 
       - name: Build tools

@@ -1,6 +1,6 @@
 # Madeira for iOS 18
 
-This repository builds the real Madeira engine (Wine, FEX, DXMT) for iOS 18, using the classic attach-detach JIT path. No madeira-jit.js script is sent.
+This repository builds the real Madeira engine (Wine, FEX, DXMT) for iOS 18. Devices without TXM use the classic attach-detach JIT path. TXM devices, including M1 and M2 iPads, keep Madeira's debugger script so the JIT pool can be blessed.
 
 ## What you need
 
@@ -24,14 +24,14 @@ If the run fails, open the failed step and copy the last error. That log is what
 
 Sideload the IPA with your Apple ID. A free Apple ID lasts 7 days. Refresh it with the same app. Your games and saves stay.
 
-In Madeira, use **Enable JIT**. It asks StikDebug to attach once and detach. It does not send the iOS 26 script. Then open a game.
+In Madeira, use **Enable JIT**. On an M1 or M2 iPad, StikDebug stays attached with Madeira's script until the game starts, because that chip has TXM. On an iOS 18 device without TXM, StikDebug attaches once and detaches. Then open a game.
 
 ## What this changes from upstream Madeira
 
 - Deployment target of the JIT helper is 18.0 instead of 26.0.
-- The pool is created with MAP_JIT, or anonymous pages when MAP_JIT is refused, then marked executable. A breakpoint the debugger must answer is not used.
-- StikDebug is opened without madeira-jit.js.
-- CS_DEBUGGED alone is treated as ready, which is the state left after a one-shot detach on iOS 18.
+- Devices without TXM create the pool with MAP_JIT, or anonymous pages when MAP_JIT is refused, then mark it executable.
+- TXM devices keep the original BRK #0xf00d pool request and send madeira-jit.js, because CS_DEBUGGED alone cannot make those pages executable.
+- CS_DEBUGGED alone is treated as ready only when TXM is absent.
 - iOS 26 availability checks stay in place, so iOS 26-only features stay off on iOS 18.
 
-The rest of the engine is upstream Madeira. This has not been run on a device from this workflow yet. The first green build is the thing to sideload and test.
+The rest of the engine is upstream Madeira. The first iOS 18 IPA enabled JIT on an M2 iPad, then crashed because that chip still needs the debugger to bless the JIT pool. Install the next IPA from this workflow and enable JIT from Madeira so StikDebug stays attached with the script.

@@ -4,11 +4,10 @@ This file summarizes the ongoing work so a new chat in Grok Build (or any other 
 
 ## Goal
 
-Port the full Madeira engine (Wine + FEX + DXMT) to **iOS 18** using the classic attach-detach JIT path:
+Port the full Madeira engine (Wine + FEX + DXMT) to **iOS 18**.
 
-- One-shot StikDebug attach sets `CS_DEBUGGED`, then detaches.
-- Use `MAP_JIT` + `pthread_jit_write_protect_np`.
-- Do **not** send or require the persistent `madeira-jit.js` script (that is the iOS 26 TXM / BRK path).
+- Devices without TXM: one-shot StikDebug attach sets `CS_DEBUGGED`, then detaches. The pool is `MAP_JIT` or anonymous pages. No `madeira-jit.js`.
+- TXM devices, including the user's M2 iPad on iPadOS 18.7.8: keep the original debugger protocol. `CS_DEBUGGED` alone is not enough; the pool must be blessed with `madeira-jit.js` and BRK `#0xf00d`.
 
 UI is secondary. The engine and features should match the original Madeira as closely as possible.
 
@@ -26,8 +25,9 @@ In this repo (or the files we prepared to add):
 - `patches/ios18-classic-jit.py` — applies the iOS 18 classic JIT changes to a Madeira checkout:
   - Lowers `IPHONEOS_DEPLOYMENT_TARGET = 26.0` to `18.0`.
   - Leaves `@available(iOS 26` unchanged so iOS 26-only APIs stay gated. The workflow compiles with Xcode 27.
-  - Replaces `jit26_prepare_region` BRK path with `mmap(MAP_JIT)` and a CS_DEBUGGED anonymous fallback, then `vm_protect` RX. The iOS SDK marks `pthread_jit_write_protect_np` unavailable, so the pool stays dual-mapped through the existing `vm_remap` RW alias.
-  - Updates `StikJITHelper.swift` so `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
+  - Detects TXM from the Trusted Execution Monitor firmware file. If that check cannot run, it assumes TXM.
+  - Non-TXM: `jit26_prepare_region` uses `mmap(MAP_JIT)` and a CS_DEBUGGED anonymous fallback, then `vm_protect` RX. The iOS SDK marks `pthread_jit_write_protect_np` unavailable, so the pool stays dual-mapped through the existing `vm_remap` RW alias. `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
+  - TXM: original BRK prepare/detach, script, and debugger-attached ready check.
 - `.github/workflows/engine-ipa.yml` — GitHub Actions workflow that:
   - Checks out this repo (to get the patch).
   - Clones `https://github.com/willfaust/Madeira.git`.
@@ -44,13 +44,14 @@ In this repo (or the files we prepared to add):
 2. On GitHub, open **Actions** → **Build Madeira engine for iOS 18** → **Run workflow**.
 3. The first run will take several hours (compiles LLVM, FEX, Wine, DXMT, etc.).
 4. Download the artifact when it finishes and sideload with SideStore / AltStore / Sideloadly.
-5. Test Enable JIT (should be one-shot attach-detach, no script) and launch a game.
+5. Test Enable JIT and launch a game. On the M2 iPad, Enable JIT must leave StikDebug attached with Madeira's script.
 
 ## Notes / risks
 
 - Upstream Madeira’s own CI uses `xcode-27`. Hosted `xcode-27` jobs were not acquired, so this workflow uses `macos-26` with Xcode 26. The first run compiled the app, then failed because GitHub Actions skips the 32-bit Windows DLL farm unless CI builds it first.
 - Free GitHub macOS minutes are limited and cost 10×. Keep the repo public and only run the workflow when needed.
-- The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for iOS 26. This patch forces the classic path back.
+- The first iOS 18 IPA used the classic path on every device. Enable JIT succeeded on an iPad14,5 / iPadOS 18.7.8, then F1 2020 crashed executing the unblessed trampoline at the start of the JIT pool. That M2 iPad has TXM, so the classic path is kept only when TXM is absent.
+- The dual-map / MAP_JIT path existed in earlier Madeira work; the current upstream code prefers the BRK / script path for TXM.
 
 ## Original request (short)
 
