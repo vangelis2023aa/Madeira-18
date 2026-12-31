@@ -29,7 +29,7 @@ In this repo (or the files we prepared to add):
   - Non-TXM: `jit26_prepare_region` uses `mmap(MAP_JIT)` and a CS_DEBUGGED anonymous fallback, then `vm_protect` RX. The iOS SDK marks `pthread_jit_write_protect_np` unavailable, so the pool stays dual-mapped through the existing `vm_remap` RW alias. `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
   - TXM: original BRK prepare/detach, script, and debugger-attached ready check.
 - `patches/performance-lab.py` — adds Settings › Performance Lab. Per-game switches stay off by default: session counters, 40 FPS in Low Power Mode, helper threads on efficiency cores, FEX disk cache, Direct3D 11 state-skip, async PSO, FEX Apple CPU features, relaxed TSO, and reduced x87. Session counters start after the launch worker exports the switches.
-- `patches/f1-lpm-perf.py` — Direct3D 11 names Madeira's Metal pipeline archive and starts pipeline compiles when shaders or render targets are bound. Two F1 2020 Low Power Mode races sat at 38 fps with the GPU about 42% busy; scene pipeline compiles stalled frames for 200–550 ms.
+- `patches/f1-lpm-perf.py` — Direct3D 11 keeps Metal pipelines in Documents, starts a compile only when a draw has the final state, and dirties only the slots that hold a mapped dynamic buffer. The bind-time prefetch compiled 494–662 mismatched pipelines in the later F1 Low Power Mode logs; those failures were absent from the earlier 38 fps logs.
 - `.github/workflows/engine-ipa.yml` — GitHub Actions workflow that:
   - Checks out this repo (to get the patch).
   - Clones `https://github.com/willfaust/Madeira.git`.
