@@ -12,8 +12,30 @@ enum PerformanceLab {
         var ecoNative = false
         var fexDiskCache = false
         var stateSkip = false
+        var asyncPso = false
+        var appleFeatures = false
+        var relaxedTso = false
+        var reducedX87 = false
 
-        var anyOn: Bool { counters || lpmCap40 || ecoNative || fexDiskCache || stateSkip }
+        var anyOn: Bool {
+            counters || lpmCap40 || ecoNative || fexDiskCache || stateSkip
+                || asyncPso || appleFeatures || relaxedTso || reducedX87
+        }
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            counters = try c.decodeIfPresent(Bool.self, forKey: .counters) ?? false
+            lpmCap40 = try c.decodeIfPresent(Bool.self, forKey: .lpmCap40) ?? false
+            ecoNative = try c.decodeIfPresent(Bool.self, forKey: .ecoNative) ?? false
+            fexDiskCache = try c.decodeIfPresent(Bool.self, forKey: .fexDiskCache) ?? false
+            stateSkip = try c.decodeIfPresent(Bool.self, forKey: .stateSkip) ?? false
+            asyncPso = try c.decodeIfPresent(Bool.self, forKey: .asyncPso) ?? false
+            appleFeatures = try c.decodeIfPresent(Bool.self, forKey: .appleFeatures) ?? false
+            relaxedTso = try c.decodeIfPresent(Bool.self, forKey: .relaxedTso) ?? false
+            reducedX87 = try c.decodeIfPresent(Bool.self, forKey: .reducedX87) ?? false
+        }
     }
 
     static let ownedKeys = [
@@ -24,6 +46,10 @@ enum PerformanceLab {
         "MADEIRA_ECO_NATIVE",
         "FEX_DISKCACHE",
         "MADEIRA_DXMT_STATE_SKIP",
+        "MADEIRA_DXMT_ASYNC_PSO",
+        "MADEIRA_FEX_APPLE_FEATURES",
+        "FEX_TSOENABLED",
+        "FEX_X87REDUCEDPRECISION",
     ]
 
     private static let defaults = UserDefaults.standard
@@ -69,10 +95,26 @@ enum PerformanceLab {
         if opts.ecoNative { setOwned("MADEIRA_ECO_NATIVE", "1") }
         if opts.fexDiskCache { setOwned("FEX_DISKCACHE", "1") }
         if opts.stateSkip { setOwned("MADEIRA_DXMT_STATE_SKIP", "1") }
-        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) lpm40=\(opts.lpmCap40 ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0)")
+        if opts.asyncPso { setOwned("MADEIRA_DXMT_ASYNC_PSO", "1") }
+        if opts.appleFeatures { setOwned("MADEIRA_FEX_APPLE_FEATURES", "1") }
+        if opts.relaxedTso { setOwned("FEX_TSOENABLED", "0") }
+        if opts.reducedX87 { setOwned("FEX_X87REDUCEDPRECISION", "1") }
+        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) lpm40=\(opts.lpmCap40 ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0)")
+        // Session UI starts before this launch worker exports the switches, so the
+        // first sampler begin saw counters off. Start it now that they are set.
+        if opts.counters {
+            let title = entry.title
+            DispatchQueue.main.async {
+                PerformanceLabSampler.shared.begin(title: title)
+            }
+        }
     }
 
-    static var countersOn: Bool { flag("MADEIRA_PERF_COUNTERS") }
+    static var countersOn: Bool {
+        if flag("MADEIRA_PERF_COUNTERS") { return true }
+        if let id = LibraryModel.shared.current { return options(for: id).counters }
+        return false
+    }
     static var lpmCapEnabled: Bool { flag("MADEIRA_PERF_LPM_CAP") }
 
     private static func setOwned(_ key: String, _ value: String) {
@@ -99,9 +141,15 @@ final class PerformanceLabSampler {
     private var title = ""
 
     func begin(title: String) {
-        end()
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { self.begin(title: title) }
+            return
+        }
         guard PerformanceLab.countersOn else { return }
-        self.title = title.replacingOccurrences(of: "\n", with: " ")
+        let clean = title.replacingOccurrences(of: "\n", with: " ")
+        if timer != nil, self.title == clean { return }
+        end()
+        self.title = clean
         UIDevice.current.isBatteryMonitoringEnabled = true
         madeira_gpu_total_enable(1)
         lastFrames = madeira_shown_frame_count()
@@ -201,10 +249,22 @@ struct PerformanceLabSettings: View {
                 toggle("Skip unchanged Direct3D 11 state",
                        note: "Does not resend Direct3D 11 state the game already set. Can save CPU time in some games and do nothing or draw wrongly in others. Leave this off unless a measured session shows a CPU bottleneck.",
                        keyPath: \.stateSkip)
+                toggle("Don't freeze the picture for new shaders",
+                       note: "A scene draw whose Metal pipeline is still compiling is left out until it is ready, so a 200–500 ms shader hitch does not stop the frame. An object can appear a moment late. Compute and depth-only passes still wait.",
+                       keyPath: \.asyncPso)
+                toggle("FEX: Apple CPU features",
+                       note: "Lets the translator use CSSC, FRINTTS and RPRES when this device has them. Speed only. The log line FEX: apple-features shows what was found.",
+                       keyPath: \.appleFeatures)
+                toggle("FEX: relaxed x86 memory order",
+                       note: "Turns off FEX TSO emulation for this game. Can raise FPS in Low Power Mode. A game that depends on x86 store order can glitch or crash. Leave off unless a measured race stays correct.",
+                       keyPath: \.relaxedTso)
+                toggle("FEX: reduced x87 precision",
+                       note: "Uses FEX's faster 64-bit x87 path. Fine for many Direct3D games; a title that needs full 80-bit x87 can compute wrongly.",
+                       keyPath: \.reducedX87)
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management.")
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, and starts those compiles when the game binds the shaders.")
             }
         }
         }

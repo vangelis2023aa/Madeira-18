@@ -125,10 +125,18 @@ must(bridge,
      "                        setenv(\"FEX_DISKCACHE\", \"1\", 1);\n"
      "                    if (getenv(\"MADEIRA_DXMT_STATE_SKIP\") && !strcmp(getenv(\"MADEIRA_DXMT_STATE_SKIP\"), \"1\"))\n"
      "                        setenv(\"MADEIRA_DXMT_STATE_SKIP\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_DXMT_ASYNC_PSO\") && !strcmp(getenv(\"MADEIRA_DXMT_ASYNC_PSO\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_DXMT_ASYNC_PSO\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_FEX_APPLE_FEATURES\") && !strcmp(getenv(\"MADEIRA_FEX_APPLE_FEATURES\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_FEX_APPLE_FEATURES\", \"1\", 1);\n"
+     "                    if (getenv(\"FEX_TSOENABLED\") && !strcmp(getenv(\"FEX_TSOENABLED\"), \"0\"))\n"
+     "                        setenv(\"FEX_TSOENABLED\", \"0\", 1);\n"
+     "                    if (getenv(\"FEX_X87REDUCEDPRECISION\") && !strcmp(getenv(\"FEX_X87REDUCEDPRECISION\"), \"1\"))\n"
+     "                        setenv(\"FEX_X87REDUCEDPRECISION\", \"1\", 1);\n"
      "                    fprintf(stderr, \"[perf-lab] kept this game's lab switches after config export\\n\");\n"
      "                }\n"
      "                /* openssl-old-sha (env.MADEIRA_OPENSSL_OLD_SHA = 0 turns it off).",
-     marker="kept this game's lab switches after config export")
+     marker="setenv(\"MADEIRA_DXMT_ASYNC_PSO\", \"1\", 1)")
 
 pacing = ROOT / "app/Madeira/FPSOverlay.swift"
 must(pacing,

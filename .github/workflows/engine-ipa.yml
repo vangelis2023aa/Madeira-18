@@ -51,8 +51,11 @@ jobs:
           python3 patches/ios18-classic-jit.py madeira-src
           python3 patches/ios18-xcode26-sdk.py madeira-src
           python3 patches/performance-lab.py madeira-src
+          python3 patches/f1-lpm-perf.py madeira-src
           grep -n "Performance Lab" madeira-src/app/Madeira/SettingsPages.swift
           test -s madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "d3d11-pso-archive" madeira-src/dxmt/src/d3d11/d3d11_pipeline_cache.cpp
+          grep -n "d3d11-pso-prefetch" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
           grep -n "jit_needs_txm_prepare" madeira-src/app/Madeira/JITAllocator.c
           grep -n "MAP_JIT" madeira-src/app/Madeira/JITAllocator.c
           grep -n "UISceneAccessory is missing from the iOS 26 SDK" madeira-src/app/Madeira/MadeiraApp.swift

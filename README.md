@@ -33,6 +33,7 @@ In Madeira, use **Enable JIT**. On an M1 or M2 iPad, StikDebug stays attached wi
 - TXM devices keep the original BRK #0xf00d pool request and send madeira-jit.js, because CS_DEBUGGED alone cannot make those pages executable.
 - CS_DEBUGGED alone is treated as ready only when TXM is absent.
 - iOS 26 availability checks stay in place, so iOS 26-only features stay off on iOS 18.
-- Settings has a Performance Lab page. Its per-game switches stay off until you turn them on. Session counters log FPS, GPU busy, thermal state, Low Power Mode and battery. The other switches are optional: 40 FPS in Low Power Mode, helper threads on efficiency cores, FEX translation cache, and Direct3D 11 state-skip.
+- Settings has a Performance Lab page. Its per-game switches stay off until you turn them on. Session counters log FPS, GPU busy, thermal state, Low Power Mode and battery. The other switches are optional: 40 FPS in Low Power Mode, helper threads on efficiency cores, FEX translation cache, Direct3D 11 state-skip, async shader compiles, FEX Apple CPU features, relaxed FEX memory order, and reduced x87 precision.
+- Direct3D 11 keeps compiled Metal pipelines between runs, and starts those compiles when the game binds the shaders. `MADEIRA_DXMT_PSO_ARCHIVE=0` or `MADEIRA_DXMT_PSO_PREFETCH=0` turns either part off.
 
 The rest of the engine is upstream Madeira. The first iOS 18 IPA enabled JIT on an M2 iPad, then crashed because that chip still needs the debugger to bless the JIT pool. Install the next IPA from this workflow and enable JIT from Madeira so StikDebug stays attached with the script.
