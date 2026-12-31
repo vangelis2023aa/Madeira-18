@@ -8,12 +8,21 @@ failures were absent from the earlier 38 fps logs. The archive also lived in
 Caches, swallowed open errors, dropped chunks Metal could not write, and saved
 many 1-pipeline files.
 
-This patch keeps the Direct3D 11 archive, stores it in Documents, starts a
-compile only when a draw or dispatch has the final state, and dirties only the
-slots that hold a mapped dynamic buffer.
+The next two LPM races, with the archive warm and mismatched compiles gone,
+sat at 40 fps with the FEX cache off and 33 fps with it on. The GPU was about
+45% busy and 11 ms a frame, encode prep was 9.4 ms, a bound UAV rebuilt the
+shader resource table on every draw, 25 compute passes stayed unmerged, and
+the 2-way FEX L1 still missed about 6000 times a second.
 
-MADEIRA_DXMT_PSO_ARCHIVE=0, MADEIRA_DXMT_PSO_PREFETCH=0, or
-MADEIRA_DXMT_MAP_DIRTY_BOUND=0 restores the matching old path.
+This patch keeps the Direct3D 11 archive, stores it in Documents, starts a
+compile only when a draw or dispatch has the final state, dirties only the
+slots that hold a mapped dynamic buffer, rebuilds UAV bindings only when they
+change, merges adjacent compute passes, and gives the FEX L1 four ways.
+
+MADEIRA_DXMT_PSO_ARCHIVE=0, MADEIRA_DXMT_PSO_PREFETCH=0,
+MADEIRA_DXMT_MAP_DIRTY_BOUND=0, MADEIRA_DXMT_UAV_DIRTY=0,
+MADEIRA_PASS_MERGE_COMPUTE=0, or MADEIRA_FEX_L1_WAYS=2 restores the matching
+old path.
 """
 from pathlib import Path
 import sys
@@ -513,11 +522,152 @@ dirty_new = (
     "            }\n"
     "          }\n"
     "        }\n"
+    "        /* d3d11-uav-dirty: a DISCARD rename changes the GPU address of a\n"
+    "         * bound UAV. The draw path used to rebuild that table every time a\n"
+    "         * UAV stayed bound, so the rename did not have to dirty the slot. */\n"
+    "        if (bind_flag & D3D11_BIND_UNORDERED_ACCESS) {\n"
+    "          for (unsigned slot = 0; slot < 64; slot++) {\n"
+    "            if (state_.OutputMerger.UAVs.test_bound(slot) && state_.OutputMerger.UAVs.at(slot).View &&\n"
+    "                state_.OutputMerger.UAVs.at(slot).View->resource_.ptr() == mapped)\n"
+    "              state_.OutputMerger.UAVs.set_dirty(slot);\n"
+    "            if (state_.ComputeStageUAV.UAVs.test_bound(slot) && state_.ComputeStageUAV.UAVs.at(slot).View &&\n"
+    "                state_.ComputeStageUAV.UAVs.at(slot).View->resource_.ptr() == mapped)\n"
+    "              state_.ComputeStageUAV.UAVs.set_dirty(slot);\n"
+    "          }\n"
+    "        }\n"
 )
 
 imm = ROOT / "dxmt/src/d3d11/d3d11_context_imm.cpp"
 must(imm, dirty_old, dirty_new, marker="d3d11-map-dirty-bound: a DISCARD rename")
 defn = ROOT / "dxmt/src/d3d11/d3d11_context_def.cpp"
 must(defn, dirty_old, dirty_new, marker="d3d11-map-dirty-bound: a DISCARD rename")
+
+tex_variants = (
+    (
+        "        for (auto &stage : state_.ShaderStages) {\n"
+        "          stage.SRVs.set_dirty();\n"
+        "        }\n",
+        "        for (auto &stage : state_.ShaderStages) {\n"
+        "          stage.SRVs.set_dirty();\n"
+        "        }\n"
+        "        /* d3d11-uav-dirty: a discarded dynamic texture can be bound as a UAV. */\n"
+        "        state_.OutputMerger.UAVs.set_dirty();\n"
+        "        state_.ComputeStageUAV.UAVs.set_dirty();\n",
+    ),
+    (
+        "        for (auto &stage : state_.ShaderStages) {\n"
+        "            stage.SRVs.set_dirty();\n"
+        "        }\n",
+        "        for (auto &stage : state_.ShaderStages) {\n"
+        "            stage.SRVs.set_dirty();\n"
+        "        }\n"
+        "        /* d3d11-uav-dirty: a discarded dynamic texture can be bound as a UAV. */\n"
+        "        state_.OutputMerger.UAVs.set_dirty();\n"
+        "        state_.ComputeStageUAV.UAVs.set_dirty();\n",
+    ),
+)
+for path in (imm, defn):
+    text = path.read_text()
+    if "d3d11-uav-dirty: a discarded dynamic texture" in text:
+        print(f"already patched {path.relative_to(ROOT)}")
+        continue
+    count = 0
+    for tex_old, tex_new in tex_variants:
+        found = text.count(tex_old)
+        if found:
+            text = text.replace(tex_old, tex_new)
+            count += found
+    if count < 1:
+        sys.exit(f"texture Map anchor missing in {path}")
+    path.write_text(text)
+    print(f"patched texture UAV dirty in {path.relative_to(ROOT)} ({count})")
+
+must(
+    ctx,
+    "    bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);\n"
+    "    bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);\n"
+    "    if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)\n"
+    "      return;\n",
+    "    bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);\n"
+    "    /* d3d11-uav-dirty: a UAV that stayed bound used to rebuild the whole\n"
+    "     * resource table on every draw. Rebuild it when the binding changes, and\n"
+    "     * when a Map rename dirties the slot. Off: MADEIRA_DXMT_UAV_DIRTY=0. */\n"
+    "    static const bool uav_dirty_only = env::getEnvVar(\"MADEIRA_DXMT_UAV_DIRTY\") != \"0\";\n"
+    "    bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);\n"
+    "    bool dirty_uav = UAVBindingSet.any_dirty_masked(reflection->UAVSlotMask);\n"
+    "    bool uav_needs_upload = uav_dirty_only ? dirty_uav : uav_bound;\n"
+    "    if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_needs_upload)\n"
+    "      return;\n",
+    marker="d3d11-uav-dirty: a UAV that stayed bound",
+)
+must(
+    ctx,
+    "    if (reflection->NumArguments && (dirty_sampler || dirty_srv || uav_bound)) {\n",
+    "    if (reflection->NumArguments && (dirty_sampler || dirty_srv || uav_needs_upload)) {\n",
+    marker="dirty_sampler || dirty_srv || uav_needs_upload",
+)
+
+dxmt_cpp = ROOT / "dxmt/src/dxmt/dxmt_context.cpp"
+must(
+    dxmt_cpp,
+    "/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1), see\n"
+    " * madeiraMergeAdjacentCompute. Off unless MADEIRA_PASS_MERGE_COMPUTE=1 (any\n"
+    " * value but 0); never in the 32-bit (i386) build. */\n"
+    "bool\n"
+    "MadeiraPassMergeComputeOn() {\n"
+    "#if defined(__i386__)\n"
+    "  return false;\n"
+    "#else\n"
+    "  static const bool on = [] {\n"
+    "    const std::string value = env::getEnvVar(\"MADEIRA_PASS_MERGE_COMPUTE\");\n"
+    "    const bool enabled = !value.empty() && value != \"0\";\n"
+    "    if (enabled)\n"
+    "      Logger::info(\"[pass-merge] rev=pass-merge-compute-1 on (MADEIRA_PASS_MERGE_COMPUTE=0 or unset turns it off)\");\n"
+    "    return enabled;\n"
+    "  }();\n"
+    "  return on;\n"
+    "#endif\n"
+    "}\n",
+    "/* fix: aau-compute-pass-merge (rev=pass-merge-compute-1), see\n"
+    " * madeiraMergeAdjacentCompute. On unless MADEIRA_PASS_MERGE_COMPUTE=0.\n"
+    " * The F1 LPM races left 25 compute passes a frame unmerged. Never in the\n"
+    " * 32-bit (i386) build. d3d11-compute-merge-default. */\n"
+    "bool\n"
+    "MadeiraPassMergeComputeOn() {\n"
+    "#if defined(__i386__)\n"
+    "  return false;\n"
+    "#else\n"
+    "  static const bool on = [] {\n"
+    "    const std::string value = env::getEnvVar(\"MADEIRA_PASS_MERGE_COMPUTE\");\n"
+    "    const bool enabled = value != \"0\";\n"
+    "    if (enabled)\n"
+    "      Logger::info(\"[pass-merge] rev=pass-merge-compute-1 on (MADEIRA_PASS_MERGE_COMPUTE=0 turns it off)\");\n"
+    "    return enabled;\n"
+    "  }();\n"
+    "  return on;\n"
+    "#endif\n"
+    "}\n",
+    marker="d3d11-compute-merge-default",
+)
+
+lookup = ROOT / "FEX/FEXCore/Source/Interface/Core/LookupCache.h"
+must(
+    lookup,
+    "#if defined(FEX_IOS_HOST)\n"
+    "  constexpr static size_t L1_WAYS = 2;\n"
+    "#else\n"
+    "  constexpr static size_t L1_WAYS = 1;\n"
+    "#endif\n",
+    "#if defined(FEX_IOS_HOST)\n"
+    "  /* fex-l1-4way: F1 LPM still took about 6000 C++ lookup misses a second\n"
+    "   * with the 2-way cache full. Four ways keep the same 128K entries.\n"
+    "   * MADEIRA_FEX_L1_WAYS=2 is not a runtime switch; this constant is the\n"
+    "   * emitted probe. The previous 2-way cache stays the non-iOS shape. */\n"
+    "  constexpr static size_t L1_WAYS = 4;\n"
+    "#else\n"
+    "  constexpr static size_t L1_WAYS = 1;\n"
+    "#endif\n",
+    marker="fex-l1-4way: F1 LPM still took",
+)
 
 print("F1 LPM performance patch applied")

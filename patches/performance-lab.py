@@ -117,8 +117,6 @@ must(bridge,
      "                if (getenv(\"MADEIRA_PERF_LAB\") && !strcmp(getenv(\"MADEIRA_PERF_LAB\"), \"1\")) {\n"
      "                    if (getenv(\"MADEIRA_PERF_COUNTERS\") && !strcmp(getenv(\"MADEIRA_PERF_COUNTERS\"), \"1\"))\n"
      "                        setenv(\"MADEIRA_POWER_PROBE\", \"1\", 1);\n"
-     "                    if (getenv(\"MADEIRA_PERF_LPM_CAP\") && !strcmp(getenv(\"MADEIRA_PERF_LPM_CAP\"), \"1\"))\n"
-     "                        setenv(\"MADEIRA_PERF_LPM_CAP\", \"1\", 1);\n"
      "                    if (getenv(\"MADEIRA_ECO_NATIVE\") && !strcmp(getenv(\"MADEIRA_ECO_NATIVE\"), \"1\"))\n"
      "                        setenv(\"MADEIRA_ECO_NATIVE\", \"1\", 1);\n"
      "                    if (getenv(\"FEX_DISKCACHE\") && !strcmp(getenv(\"FEX_DISKCACHE\"), \"1\"))\n"
@@ -137,55 +135,5 @@ must(bridge,
      "                }\n"
      "                /* openssl-old-sha (env.MADEIRA_OPENSSL_OLD_SHA = 0 turns it off).",
      marker="setenv(\"MADEIRA_DXMT_ASYNC_PSO\", \"1\", 1)")
-
-pacing = ROOT / "app/Madeira/FPSOverlay.swift"
-must(pacing,
-     "    private var ecoLogged = false           // and when Eco mode did (eco-notice-slow)\n",
-     "    private var ecoLogged = false           // and when Eco mode did (eco-notice-slow)\n"
-     "    private var lpmHeld = false             // Performance Lab: 40 FPS while Low Power Mode is on\n",
-     marker="private var lpmHeld = false")
-must(pacing,
-     "        handsOff = false; hold = HeatHold(); power = PowerNoticeRule(); alwaysState = nil; lowPowerLogged = nil; ecoLogged = false\n",
-     "        handsOff = false; hold = HeatHold(); power = PowerNoticeRule(); alwaysState = nil; lowPowerLogged = nil; ecoLogged = false; lpmHeld = false\n",
-     marker="ecoLogged = false; lpmHeld = false")
-must(pacing,
-     "        notice = nil; heldFPS = nil\n",
-     "        notice = nil; heldFPS = nil; lpmHeld = false\n",
-     marker="heldFPS = nil; lpmHeld = false")
-must(pacing,
-     "        guard !handsOff else { return }\n        switch Self.rule {\n",
-     "        guard !handsOff else { return }\n"
-     "        if paceLowPowerLab(lowPower: lowPower, mode: mode) { return }\n"
-     "        switch Self.rule {\n",
-     marker="paceLowPowerLab(lowPower: lowPower, mode: mode)")
-must(pacing,
-     "    /// Only the 60 cap (the default) is held: MAX, RAW, 40 and 30 were picked for this game.\n",
-     "    /// Performance Lab, off unless this game set MADEIRA_PERF_LPM_CAP=1.\n"
-     "    /// Holds 40 FPS only while Low Power Mode is on and the session was at the 60 limit.\n"
-     "    private func paceLowPowerLab(lowPower: Bool, mode: Int32) -> Bool {\n"
-     "        guard PerformanceLab.lpmCapEnabled, ProMotionIntent.has40Cap else {\n"
-     "            if lpmHeld { release(why: \"Performance Lab Low Power Mode cap off\"); lpmHeld = false }\n"
-     "            return false\n"
-     "        }\n"
-     "        if lpmHeld {\n"
-     "            if !lowPower {\n"
-     "                release(why: \"Low Power Mode off\")\n"
-     "                lpmHeld = false\n"
-     "                return false\n"
-     "            }\n"
-     "            if madeira_get_vsync_locked() != ourMode { userChose(); lpmHeld = false; return true }\n"
-     "            return true\n"
-     "        }\n"
-     "        guard lowPower, mode == 1 else { return false }\n"
-     "        restoreMode = mode; ourMode = 4\n"
-     "        apply(4)\n"
-     "        heldFPS = 40\n"
-     "        lpmHeld = true\n"
-     "        LogStore.shared.log(\"[perf-lab] Low Power Mode: holding 40 FPS (MADEIRA_PERF_LPM_CAP)\")\n"
-     "        return true\n"
-     "    }\n"
-     "\n"
-     "    /// Only the 60 cap (the default) is held: MAX, RAW, 40 and 30 were picked for this game.\n",
-     marker="private func paceLowPowerLab(lowPower: Bool, mode: Int32) -> Bool")
 
 print("Performance Lab patch applied")

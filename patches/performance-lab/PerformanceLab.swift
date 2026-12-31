@@ -8,7 +8,7 @@ import UIKit
 enum PerformanceLab {
     struct Options: Codable, Equatable {
         var counters = false
-        var lpmCap40 = false
+        var lpmCap40 = false // kept so an old saved switch still decodes; the 40 FPS hold is gone
         var ecoNative = false
         var fexDiskCache = false
         var stateSkip = false
@@ -18,7 +18,7 @@ enum PerformanceLab {
         var reducedX87 = false
 
         var anyOn: Bool {
-            counters || lpmCap40 || ecoNative || fexDiskCache || stateSkip
+            counters || ecoNative || fexDiskCache || stateSkip
                 || asyncPso || appleFeatures || relaxedTso || reducedX87
         }
 
@@ -41,7 +41,7 @@ enum PerformanceLab {
     static let ownedKeys = [
         "MADEIRA_PERF_LAB",
         "MADEIRA_PERF_COUNTERS",
-        "MADEIRA_PERF_LPM_CAP",
+        "MADEIRA_PERF_LPM_CAP", // clear a leftover cap from an older install
         "MADEIRA_POWER_PROBE",
         "MADEIRA_ECO_NATIVE",
         "FEX_DISKCACHE",
@@ -91,7 +91,6 @@ enum PerformanceLab {
             setOwned("MADEIRA_PERF_COUNTERS", "1")
             setOwned("MADEIRA_POWER_PROBE", "1")
         }
-        if opts.lpmCap40 { setOwned("MADEIRA_PERF_LPM_CAP", "1") }
         if opts.ecoNative { setOwned("MADEIRA_ECO_NATIVE", "1") }
         if opts.fexDiskCache { setOwned("FEX_DISKCACHE", "1") }
         if opts.stateSkip { setOwned("MADEIRA_DXMT_STATE_SKIP", "1") }
@@ -99,7 +98,7 @@ enum PerformanceLab {
         if opts.appleFeatures { setOwned("MADEIRA_FEX_APPLE_FEATURES", "1") }
         if opts.relaxedTso { setOwned("FEX_TSOENABLED", "0") }
         if opts.reducedX87 { setOwned("FEX_X87REDUCEDPRECISION", "1") }
-        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) lpm40=\(opts.lpmCap40 ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0)")
+        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0)")
         // Session UI starts before this launch worker exports the switches, so the
         // first sampler begin saw counters off. Start it now that they are set.
         if opts.counters {
@@ -115,8 +114,6 @@ enum PerformanceLab {
         if let id = LibraryModel.shared.current { return options(for: id).counters }
         return false
     }
-    static var lpmCapEnabled: Bool { flag("MADEIRA_PERF_LPM_CAP") }
-
     private static func setOwned(_ key: String, _ value: String) {
         setenv(key, value, 1)
         ownedThisLaunch.insert(key)
@@ -237,9 +234,6 @@ struct PerformanceLabSettings: View {
                 toggle("Session counters",
                        note: "Writes FPS, GPU busy, thermal state, Low Power Mode and battery every 5 seconds, and turns on Madeira's existing GPU and power logs. Small extra cost. Use this for one measured race, then turn it off.",
                        keyPath: \.counters)
-                toggle("Hold 40 FPS in Low Power Mode",
-                       note: "While Low Power Mode is on, this game is held at 40 FPS if it was running at the 60 FPS limit. This can reduce heat. Frame rate is lower. A cap you pick yourself still wins.",
-                       keyPath: \.lpmCap40)
                 toggle("Helper threads on efficiency cores",
                        note: "Moves Madeira's JIT warmer and stale-pointer healer to the efficiency cores. Game threads stay where they are. Can hitch if those helpers fall behind.",
                        keyPath: \.ecoNative)
