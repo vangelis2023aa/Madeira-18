@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Performance Lab: per-game diagnostics and experimental thermal options.
+// Every switch is off by default. A disabled switch does not change launch behaviour.
+
+import SwiftUI
+import UIKit
+
+enum PerformanceLab {
+    struct Options: Codable, Equatable {
+        var counters = false
+        var lpmCap40 = false
+        var ecoNative = false
+        var fexDiskCache = false
+        var stateSkip = false
+
+        var anyOn: Bool { counters || lpmCap40 || ecoNative || fexDiskCache || stateSkip }
+    }
+
+    static let ownedKeys = [
+        "MADEIRA_PERF_LAB",
+        "MADEIRA_PERF_COUNTERS",
+        "MADEIRA_PERF_LPM_CAP",
+        "MADEIRA_POWER_PROBE",
+        "MADEIRA_ECO_NATIVE",
+        "FEX_DISKCACHE",
+        "MADEIRA_DXMT_STATE_SKIP",
+    ]
+
+    private static let defaults = UserDefaults.standard
+    private static var ownedThisLaunch: Set<String> = []
+
+    static func storageKey(for id: UUID) -> String { "madeira.perfLab.\(id.uuidString)" }
+
+    static func options(for id: UUID) -> Options {
+        guard let data = defaults.data(forKey: storageKey(for: id)),
+              let decoded = try? JSONDecoder().decode(Options.self, from: data) else {
+            return Options()
+        }
+        return decoded
+    }
+
+    static func set(_ options: Options, for id: UUID) {
+        if options == Options() {
+            defaults.removeObject(forKey: storageKey(for: id))
+        } else if let data = try? JSONEncoder().encode(options) {
+            defaults.set(data, forKey: storageKey(for: id))
+        }
+    }
+
+    /// Drop keys this lab set for the previous game. Game config is applied after this.
+    static func clearOwned() {
+        for key in ownedThisLaunch { unsetenv(key) }
+        ownedThisLaunch.removeAll()
+    }
+
+    /// Apply this game's lab switches after its own config lines. Off leaves the existing value.
+    static func apply(entry: LibraryEntry) {
+        let opts = options(for: entry.id)
+        guard opts.anyOn else {
+            LogStore.shared.log("[perf-lab] \(entry.title): all experimental options off")
+            return
+        }
+        setOwned("MADEIRA_PERF_LAB", "1")
+        if opts.counters {
+            setOwned("MADEIRA_PERF_COUNTERS", "1")
+            setOwned("MADEIRA_POWER_PROBE", "1")
+        }
+        if opts.lpmCap40 { setOwned("MADEIRA_PERF_LPM_CAP", "1") }
+        if opts.ecoNative { setOwned("MADEIRA_ECO_NATIVE", "1") }
+        if opts.fexDiskCache { setOwned("FEX_DISKCACHE", "1") }
+        if opts.stateSkip { setOwned("MADEIRA_DXMT_STATE_SKIP", "1") }
+        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) lpm40=\(opts.lpmCap40 ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0)")
+    }
+
+    static var countersOn: Bool { flag("MADEIRA_PERF_COUNTERS") }
+    static var lpmCapEnabled: Bool { flag("MADEIRA_PERF_LPM_CAP") }
+
+    private static func setOwned(_ key: String, _ value: String) {
+        setenv(key, value, 1)
+        ownedThisLaunch.insert(key)
+    }
+
+    private static func flag(_ name: String) -> Bool {
+        guard let raw = getenv(name) else { return false }
+        return String(cString: raw) == "1"
+    }
+}
+
+/// Logs FPS, GPU busy, thermal state, Low Power Mode and battery while a session runs.
+/// Starts only when that game's Performance Lab counters switch is on.
+final class PerformanceLabSampler {
+    static let shared = PerformanceLabSampler()
+
+    private var timer: Timer?
+    private var lastFrames: UInt64 = 0
+    private var lastTickNS: UInt64 = 0
+    private var lastGPUBusy: Double = 0
+    private var lastGPUBuffers: UInt64 = 0
+    private var title = ""
+
+    func begin(title: String) {
+        end()
+        guard PerformanceLab.countersOn else { return }
+        self.title = title.replacingOccurrences(of: "\n", with: " ")
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        madeira_gpu_total_enable(1)
+        lastFrames = madeira_shown_frame_count()
+        lastTickNS = SessionSummary.nowNS()
+        lastGPUBusy = madeira_gpu_total_busy_seconds()
+        lastGPUBuffers = madeira_gpu_total_cmdbufs()
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in self?.sample() }
+        t.tolerance = 0.4
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        LogStore.shared.log("[perf-lab] counters on for \(self.title): [gpu-perf], [xp], [power] and this 5 s line")
+        sample()
+    }
+
+    func end() {
+        timer?.invalidate()
+        timer = nil
+        if PerformanceLab.countersOn {
+            madeira_gpu_total_enable(SessionSummary.gpuMeterWanted ? 1 : 0)
+        }
+    }
+
+    private func sample() {
+        let now = SessionSummary.nowNS()
+        let elapsed = now > lastTickNS ? now - lastTickNS : 0
+        guard elapsed >= 1_000_000_000 else { return }
+        let frames = madeira_shown_frame_count()
+        let new = frames >= lastFrames ? min(frames - lastFrames, 1_000_000) : 0
+        lastFrames = frames
+        lastTickNS = now
+        let fps = Int((Double(new) * 1_000_000_000 / Double(elapsed)).rounded())
+        let busy = madeira_gpu_total_busy_seconds()
+        let buffers = madeira_gpu_total_cmdbufs()
+        let elapsedSeconds = max(Double(elapsed) / 1_000_000_000, 0.001)
+        var gpuText = "n/a"
+        if buffers > lastGPUBuffers {
+            let percent = min(100, max(0, Int((max(0, busy - lastGPUBusy) / elapsedSeconds * 100).rounded())))
+            gpuText = "\(percent)%"
+        }
+        lastGPUBusy = busy
+        lastGPUBuffers = buffers
+        let thermal = ProcessInfo.processInfo.thermalState
+        let thermalName: String
+        switch thermal {
+        case .nominal: thermalName = "nominal"
+        case .fair: thermalName = "fair"
+        case .serious: thermalName = "serious"
+        case .critical: thermalName = "critical"
+        @unknown default: thermalName = "unknown"
+        }
+        let battery = UIDevice.current.batteryLevel
+        let batteryText = battery < 0 ? "n/a" : "\(Int((battery * 100).rounded()))%"
+        LogStore.shared.log("[perf-lab] \(title): \(fps) fps, GPU busy \(gpuText), thermal \(thermalName), "
+                            + "low power \(ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 0), "
+                            + "eco \(madeira_get_eco() != 0 ? 1 : 0), "
+                            + "fast cores held \(madeira_cpu_clamped_seconds()) s, battery \(batteryText), "
+                            + "cap \(madeira_get_vsync_locked())")
+    }
+}
+
+struct PerformanceLabSettings: View {
+    @ObservedObject private var library = LibraryModel.shared
+    @State private var selectedID: UUID?
+    @State private var options = PerformanceLab.Options()
+
+    var body: some View {
+        Group {
+        Section {
+            Text("These switches stay off until you turn them on for one game. They do not change other games, and they do not replace that game's own FPS limit or graphics settings.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        Section {
+            Picker("Game", selection: $selectedID) {
+                Text("Choose a game").tag(Optional<UUID>.none)
+                ForEach(games) { entry in
+                    Text(entry.title).tag(Optional(entry.id))
+                }
+            }
+        } footer: {
+            Text("Each option is saved for the chosen game only.")
+        }
+        if selectedID != nil {
+            Section {
+                toggle("Session counters",
+                       note: "Writes FPS, GPU busy, thermal state, Low Power Mode and battery every 5 seconds, and turns on Madeira's existing GPU and power logs. Small extra cost. Use this for one measured race, then turn it off.",
+                       keyPath: \.counters)
+                toggle("Hold 40 FPS in Low Power Mode",
+                       note: "While Low Power Mode is on, this game is held at 40 FPS if it was running at the 60 FPS limit. This can reduce heat. Frame rate is lower. A cap you pick yourself still wins.",
+                       keyPath: \.lpmCap40)
+                toggle("Helper threads on efficiency cores",
+                       note: "Moves Madeira's JIT warmer and stale-pointer healer to the efficiency cores. Game threads stay where they are. Can hitch if those helpers fall behind.",
+                       keyPath: \.ecoNative)
+                toggle("Keep translated code between runs",
+                       note: "Saves FEX translations for this game after the first run. Later launches can start with less translation work. A stale cache can hitch or misbehave until it is cleared.",
+                       keyPath: \.fexDiskCache)
+                toggle("Skip unchanged Direct3D 11 state",
+                       note: "Does not resend Direct3D 11 state the game already set. Can save CPU time in some games and do nothing or draw wrongly in others. Leave this off unless a measured session shows a CPU bottleneck.",
+                       keyPath: \.stateSkip)
+            } header: {
+                Text("Experimental")
+            } footer: {
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management.")
+            }
+        }
+        }
+        .onAppear { loadSelection() }
+        .onChange(of: selectedID) { _, _ in loadSelection() }
+    }
+
+    private var games: [LibraryEntry] {
+        library.entries.filter { $0.desktop != true }.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    private func toggle(_ title: String, note: String, keyPath: WritableKeyPath<PerformanceLab.Options, Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(title, isOn: binding(keyPath))
+            Text(note).font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<PerformanceLab.Options, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { options[keyPath: keyPath] },
+            set: { newValue in
+                options[keyPath: keyPath] = newValue
+                if let selectedID { PerformanceLab.set(options, for: selectedID) }
+            }
+        )
+    }
+
+    private func loadSelection() {
+        if let selectedID {
+            options = PerformanceLab.options(for: selectedID)
+        } else {
+            options = PerformanceLab.Options()
+        }
+    }
+}

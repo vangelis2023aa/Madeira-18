@@ -28,6 +28,7 @@ In this repo (or the files we prepared to add):
   - Detects TXM from the Trusted Execution Monitor firmware file. If that check cannot run, it assumes TXM.
   - Non-TXM: `jit26_prepare_region` uses `mmap(MAP_JIT)` and a CS_DEBUGGED anonymous fallback, then `vm_protect` RX. The iOS SDK marks `pthread_jit_write_protect_np` unavailable, so the pool stays dual-mapped through the existing `vm_remap` RW alias. `enableJIT` does not send the script and `ready` is just `CS_DEBUGGED`.
   - TXM: original BRK prepare/detach, script, and debugger-attached ready check.
+- `patches/performance-lab.py` — adds Settings › Performance Lab. Per-game switches stay off by default: session counters, 40 FPS in Low Power Mode, helper threads on efficiency cores, FEX disk cache, and Direct3D 11 state-skip.
 - `.github/workflows/engine-ipa.yml` — GitHub Actions workflow that:
   - Checks out this repo (to get the patch).
   - Clones `https://github.com/willfaust/Madeira.git`.
