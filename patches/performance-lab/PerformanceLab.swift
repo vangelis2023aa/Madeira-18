@@ -16,10 +16,15 @@ enum PerformanceLab {
         var appleFeatures = false
         var relaxedTso = false
         var reducedX87 = false
+        var keepPassOrder = false
+        var rebuildShaderSlots = false
+        var prefetchReadyAlways = false
+        var fexL1128k = false
 
         var anyOn: Bool {
             counters || ecoNative || fexDiskCache || stateSkip
                 || asyncPso || appleFeatures || relaxedTso || reducedX87
+                || keepPassOrder || rebuildShaderSlots || prefetchReadyAlways || fexL1128k
         }
 
         init() {}
@@ -35,6 +40,10 @@ enum PerformanceLab {
             appleFeatures = try c.decodeIfPresent(Bool.self, forKey: .appleFeatures) ?? false
             relaxedTso = try c.decodeIfPresent(Bool.self, forKey: .relaxedTso) ?? false
             reducedX87 = try c.decodeIfPresent(Bool.self, forKey: .reducedX87) ?? false
+            keepPassOrder = try c.decodeIfPresent(Bool.self, forKey: .keepPassOrder) ?? false
+            rebuildShaderSlots = try c.decodeIfPresent(Bool.self, forKey: .rebuildShaderSlots) ?? false
+            prefetchReadyAlways = try c.decodeIfPresent(Bool.self, forKey: .prefetchReadyAlways) ?? false
+            fexL1128k = try c.decodeIfPresent(Bool.self, forKey: .fexL1128k) ?? false
         }
     }
 
@@ -50,6 +59,10 @@ enum PerformanceLab {
         "MADEIRA_FEX_APPLE_FEATURES",
         "FEX_TSOENABLED",
         "FEX_X87REDUCEDPRECISION",
+        "MADEIRA_PASS_REORDER",
+        "MADEIRA_DXMT_ARG_REUSE",
+        "MADEIRA_DXMT_PSO_PREFETCH_READY",
+        "MADEIRA_FEX_L1_128K",
     ]
 
     private static let defaults = UserDefaults.standard
@@ -98,7 +111,11 @@ enum PerformanceLab {
         if opts.appleFeatures { setOwned("MADEIRA_FEX_APPLE_FEATURES", "1") }
         if opts.relaxedTso { setOwned("FEX_TSOENABLED", "0") }
         if opts.reducedX87 { setOwned("FEX_X87REDUCEDPRECISION", "1") }
-        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0)")
+        if opts.keepPassOrder { setOwned("MADEIRA_PASS_REORDER", "0") }
+        if opts.rebuildShaderSlots { setOwned("MADEIRA_DXMT_ARG_REUSE", "0") }
+        if opts.prefetchReadyAlways { setOwned("MADEIRA_DXMT_PSO_PREFETCH_READY", "0") }
+        if opts.fexL1128k { setOwned("MADEIRA_FEX_L1_128K", "1") }
+        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0) keepPassOrder=\(opts.keepPassOrder ? 1 : 0) rebuildSlots=\(opts.rebuildShaderSlots ? 1 : 0) prefetchReady=\(opts.prefetchReadyAlways ? 1 : 0) l1_128k=\(opts.fexL1128k ? 1 : 0)")
         // Session UI starts before this launch worker exports the switches, so the
         // first sampler begin saw counters off. Start it now that they are set.
         if opts.counters {
@@ -258,7 +275,25 @@ struct PerformanceLabSettings: View {
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, and starts those compiles when the game binds the shaders.")
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, starts those compiles when a draw is ready, skips identical binds, copies unchanged shader-table slots, and the FEX lookup cache can grow to 256K entries.")
+            }
+            Section {
+                toggle("Keep Metal passes in draw order",
+                       note: "Turns off the default pass reorder. Use this if a race flickers or a later pass draws too early. Frame rate can fall.",
+                       keyPath: \.keepPassOrder)
+                toggle("Rebuild every shader-table slot",
+                       note: "Turns off copying unchanged shader-table slots. Use this if a texture or sampler stays stale after a bind. Encode work goes back up.",
+                       keyPath: \.rebuildShaderSlots)
+                toggle("Prefetch a pipeline that is already ready",
+                       note: "Turns off the skip that avoids rebuilding a ready Metal pipeline on every draw. Use this if a draw uses the wrong pipeline.",
+                       keyPath: \.prefetchReadyAlways)
+                toggle("FEX: keep the 128K lookup cache",
+                       note: "Caps the FEX L1 at the previous 128K entries. Use this if a session runs out of memory. Lookup misses can rise.",
+                       keyPath: \.fexL1128k)
+            } header: {
+                Text("If a race draws wrongly")
+            } footer: {
+                Text("Off by default. These restore the previous path for one game. They do not turn on the experimental switches above.")
             }
         }
         }

@@ -60,6 +60,13 @@ jobs:
           grep -n "d3d11-uav-dirty" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
           grep -n "d3d11-compute-merge-default" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
           grep -n "fex-l1-4way" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.h
+          grep -n "d3d11-identical-state" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pso-prefetch-ready" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pso-shared-lock" madeira-src/dxmt/src/d3d11/d3d11_pipeline_cache.cpp
+          grep -n "d3d11-arg-reuse" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pass-reorder" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
+          grep -n "fex-l1-256k" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.h
+          grep -n "Keep Metal passes in draw order" madeira-src/app/Madeira/PerformanceLab.swift
           grep -n "resolved under Documents" madeira-src/dxmt/src/winemetal/unix/winemetal_unix.c
           ! grep -n "Hold 40 FPS in Low Power Mode" madeira-src/app/Madeira/PerformanceLab.swift
           grep -n "jit_needs_txm_prepare" madeira-src/app/Madeira/JITAllocator.c

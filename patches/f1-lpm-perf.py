@@ -14,15 +14,26 @@ sat at 40 fps with the FEX cache off and 33 fps with it on. The GPU was about
 shader resource table on every draw, 25 compute passes stayed unmerged, and
 the 2-way FEX L1 still missed about 6000 times a second.
 
+The 3182baf races then sat at 40 fps with the cache on and 41 fps with it off.
+Race frames still spent about 9.5 ms in encode prep and 5.6 ms in flush, kept
+42 render passes, filled the 128K FEX L1, and rebuilt a pipeline description
+on every draw even when that pipeline was already ready.
+
 This patch keeps the Direct3D 11 archive, stores it in Documents, starts a
 compile only when a draw or dispatch has the final state, dirties only the
 slots that hold a mapped dynamic buffer, rebuilds UAV bindings only when they
 change, merges adjacent compute passes, and gives the FEX L1 four ways.
+It also skips identical Direct3D 11 binds, skips a prefetch when the pipeline
+is already ready, takes a shared pipeline-cache lock on a hit, copies unchanged
+shader-table slots, reorders independent Metal passes, and raises the iOS FEX
+L1 ceiling to 256K entries.
 
 MADEIRA_DXMT_PSO_ARCHIVE=0, MADEIRA_DXMT_PSO_PREFETCH=0,
 MADEIRA_DXMT_MAP_DIRTY_BOUND=0, MADEIRA_DXMT_UAV_DIRTY=0,
-MADEIRA_PASS_MERGE_COMPUTE=0, or MADEIRA_FEX_L1_WAYS=2 restores the matching
-old path.
+MADEIRA_PASS_MERGE_COMPUTE=0, MADEIRA_DXMT_IDENTICAL_STATE=0,
+MADEIRA_DXMT_PSO_PREFETCH_READY=0, MADEIRA_DXMT_PSO_SHARED_LOCK=0,
+MADEIRA_DXMT_ARG_REUSE=0, MADEIRA_PASS_REORDER=0, or
+MADEIRA_FEX_L1_128K=1 restores the matching old path.
 """
 from pathlib import Path
 import sys
@@ -653,6 +664,21 @@ must(
 lookup = ROOT / "FEX/FEXCore/Source/Interface/Core/LookupCache.h"
 must(
     lookup,
+    "#include <cstdint>\n"
+    "#include <span>\n"
+    "#include <stddef.h>\n"
+    "#include <utility>\n"
+    "#include <mutex>\n",
+    "#include <cstdint>\n"
+    "#include <span>\n"
+    "#include <stddef.h>\n"
+    "#include <utility>\n"
+    "#include <mutex>\n"
+    "#include <cstdlib>\n",
+    marker="#include <mutex>\n#include <cstdlib>\n",
+)
+must(
+    lookup,
     "#if defined(FEX_IOS_HOST)\n"
     "  constexpr static size_t L1_WAYS = 2;\n"
     "#else\n"
@@ -668,6 +694,532 @@ must(
     "  constexpr static size_t L1_WAYS = 1;\n"
     "#endif\n",
     marker="fex-l1-4way: F1 LPM still took",
+)
+
+# --- 3182baf follow-up: race still ~40 fps, encode prep ~9.5 ms, L1 full ---
+
+must(
+    ctx,
+    "  IASetInputLayout(ID3D11InputLayout *pInputLayout) override {\n"
+    "    std::lock_guard<mutex_t> lock(mutex);\n"
+    "\n"
+    "    if (auto expected = com_cast<IMTLD3D11InputLayout>(pInputLayout)) {\n"
+    "      if (MadeiraStateSkip() && state_.InputAssembler.InputLayout.ptr() == expected.ptr())\n"
+    "        return; /* [state-skip]: the layout the context has changes no pipeline */\n",
+    "  IASetInputLayout(ID3D11InputLayout *pInputLayout) override {\n"
+    "    std::lock_guard<mutex_t> lock(mutex);\n"
+    "\n"
+    "    /* d3d11-identical-state: F1 LPM still rebuilt the pipeline on every draw.\n"
+    "     * Binding the layout the context already has changes nothing. The broader\n"
+    "     * experimental state-skip stays off. Off: MADEIRA_DXMT_IDENTICAL_STATE=0. */\n"
+    "    static const bool identical_state = env::getEnvVar(\"MADEIRA_DXMT_IDENTICAL_STATE\") != \"0\";\n"
+    "    if (auto expected = com_cast<IMTLD3D11InputLayout>(pInputLayout)) {\n"
+    "      if ((identical_state || MadeiraStateSkip()) && state_.InputAssembler.InputLayout.ptr() == expected.ptr())\n"
+    "        return; /* [state-skip]: the layout the context has changes no pipeline */\n",
+    marker="d3d11-identical-state: F1 LPM still rebuilt",
+)
+must(
+    ctx,
+    "      if (MadeiraStateSkip() && !state_.InputAssembler.InputLayout)\n"
+    "        return; /* [state-skip] */\n"
+    "      state_.InputAssembler.InputLayout = nullptr;\n",
+    "      if ((identical_state || MadeiraStateSkip()) && !state_.InputAssembler.InputLayout)\n"
+    "        return; /* [state-skip] */\n"
+    "      state_.InputAssembler.InputLayout = nullptr;\n",
+    marker="identical_state || MadeiraStateSkip()) && !state_.InputAssembler.InputLayout",
+)
+must(
+    ctx,
+    "    /* [state-skip]: the buffer, format and offset the context has are bound already */\n"
+    "    if (pBuffer && MadeiraStateSkip() && state_.InputAssembler.IndexBuffer.ptr() == pBuffer &&\n"
+    "        state_.InputAssembler.IndexBufferFormat == Format && state_.InputAssembler.IndexBufferOffset == Offset)\n"
+    "      return;\n",
+    "    /* [state-skip]: the buffer, format and offset the context has are bound already */\n"
+    "    static const bool identical_state = env::getEnvVar(\"MADEIRA_DXMT_IDENTICAL_STATE\") != \"0\";\n"
+    "    if (pBuffer && (identical_state || MadeiraStateSkip()) && state_.InputAssembler.IndexBuffer.ptr() == pBuffer &&\n"
+    "        state_.InputAssembler.IndexBufferFormat == Format && state_.InputAssembler.IndexBufferOffset == Offset)\n"
+    "      return;\n",
+    marker="identical_state || MadeiraStateSkip()) && state_.InputAssembler.IndexBuffer.ptr()",
+)
+must(
+    ctx,
+    "    const bool same_factor =\n"
+    "        MadeiraStateSkip() &&\n"
+    "        !memcmp(state_.OutputMerger.BlendFactor, BlendFactor ? BlendFactor : kOnes, sizeof(float[4]));\n",
+    "    static const bool identical_state = env::getEnvVar(\"MADEIRA_DXMT_IDENTICAL_STATE\") != \"0\";\n"
+    "    const bool same_factor =\n"
+    "        (identical_state || MadeiraStateSkip()) &&\n"
+    "        !memcmp(state_.OutputMerger.BlendFactor, BlendFactor ? BlendFactor : kOnes, sizeof(float[4]));\n",
+    marker="identical_state || MadeiraStateSkip()) &&\n        !memcmp(state_.OutputMerger.BlendFactor",
+)
+must(
+    ctx,
+    "    if (MadeiraStateSkip() && state_.OutputMerger.StencilRef == StencilRef &&\n"
+    "        state_.OutputMerger.DepthStencilState == com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState).ptr())\n"
+    "      return;\n",
+    "    static const bool identical_state = env::getEnvVar(\"MADEIRA_DXMT_IDENTICAL_STATE\") != \"0\";\n"
+    "    if ((identical_state || MadeiraStateSkip()) && state_.OutputMerger.StencilRef == StencilRef &&\n"
+    "        state_.OutputMerger.DepthStencilState == com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState).ptr())\n"
+    "      return;\n",
+    marker="identical_state || MadeiraStateSkip()) && state_.OutputMerger.StencilRef",
+)
+must(
+    ctx,
+    "          if (!changed && MadeiraStateSkip())\n"
+    "            continue; /* [state-skip]: bound already at this offset and stride */\n",
+    "          static const bool identical_state = env::getEnvVar(\"MADEIRA_DXMT_IDENTICAL_STATE\") != \"0\";\n"
+    "          if (!changed && (identical_state || MadeiraStateSkip()))\n"
+    "            continue; /* [state-skip]: bound already at this offset and stride */\n",
+    marker="!changed && (identical_state || MadeiraStateSkip())",
+)
+
+must(
+    ctx,
+    "  PrefetchRenderPipeline(bool indexed) {\n"
+    "    if (!MadeiraPsoPrefetch())\n"
+    "      return;\n"
+    "    if (!state_.ShaderStages[PipelineStage::Vertex].Shader)\n"
+    "      return;\n",
+    "  PrefetchRenderPipeline(bool indexed) {\n"
+    "    if (!MadeiraPsoPrefetch())\n"
+    "      return;\n"
+    "    /* d3d11-pso-prefetch-ready: a ready pipeline was compiled already. F1 LPM\n"
+    "     * still rebuilt the description and took the cache lock on every draw.\n"
+    "     * Off: MADEIRA_DXMT_PSO_PREFETCH_READY=0. */\n"
+    "    static const bool skip_ready = env::getEnvVar(\"MADEIRA_DXMT_PSO_PREFETCH_READY\") != \"0\";\n"
+    "    if (skip_ready && (cmdbuf_state == CommandBufferState::RenderPipelineReady ||\n"
+    "                       cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady ||\n"
+    "                       cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady))\n"
+    "      return;\n"
+    "    if (!state_.ShaderStages[PipelineStage::Vertex].Shader)\n"
+    "      return;\n",
+    marker="d3d11-pso-prefetch-ready: a ready pipeline",
+)
+must(
+    ctx,
+    "  PrefetchComputePipeline() {\n"
+    "    if (!MadeiraPsoPrefetch())\n"
+    "      return;\n"
+    "    auto CS = GetManagedShader<PipelineStage::Compute>();\n",
+    "  PrefetchComputePipeline() {\n"
+    "    if (!MadeiraPsoPrefetch())\n"
+    "      return;\n"
+    "    static const bool skip_ready = env::getEnvVar(\"MADEIRA_DXMT_PSO_PREFETCH_READY\") != \"0\";\n"
+    "    if (skip_ready && cmdbuf_state == CommandBufferState::ComputePipelineReady)\n"
+    "      return;\n"
+    "    auto CS = GetManagedShader<PipelineStage::Compute>();\n",
+    marker="skip_ready && cmdbuf_state == CommandBufferState::ComputePipelineReady",
+)
+
+pso = ROOT / "dxmt/src/d3d11/d3d11_pipeline_cache.cpp"
+must(
+    pso,
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGraphicsPipeline>> pipelines_;\n"
+    "  dxmt::mutex mutex_;\n"
+    "\n"
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGeometryPipeline>> pipelines_gs_;\n"
+    "  dxmt::mutex mutex_gs_;\n"
+    "\n"
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledTessellationMeshPipeline>> pipelines_ts_;\n"
+    "  dxmt::mutex mutex_ts_;\n"
+    "\n"
+    "  std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;\n"
+    "  dxmt::mutex mutex_cs_;\n",
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGraphicsPipeline>> pipelines_;\n"
+    "  /* d3d11-pso-shared-lock: F1 LPM looks up a warm pipeline on every draw.\n"
+    "   * Hits take a shared lock, matching the shader cache. Off: MADEIRA_DXMT_PSO_SHARED_LOCK=0. */\n"
+    "  std::shared_mutex mutex_;\n"
+    "\n"
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGeometryPipeline>> pipelines_gs_;\n"
+    "  std::shared_mutex mutex_gs_;\n"
+    "\n"
+    "  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledTessellationMeshPipeline>> pipelines_ts_;\n"
+    "  std::shared_mutex mutex_ts_;\n"
+    "\n"
+    "  std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;\n"
+    "  std::shared_mutex mutex_cs_;\n",
+    marker="d3d11-pso-shared-lock: F1 LPM looks up",
+)
+must(
+    pso,
+    "  void GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,\n"
+    "                           MTLCompiledGraphicsPipeline **ppPipeline) override {\n"
+    "    std::lock_guard<dxmt::mutex> lock(mutex_);\n"
+    "\n"
+    "    if (auto iter = pipelines_.find(*pDesc); iter != pipelines_.end()) {\n"
+    "      *ppPipeline = iter->second.get();\n"
+    "      return;\n"
+    "    }\n"
+    "    auto [iter, inserted] = pipelines_.insert({*pDesc, CreateGraphicsPipeline(device, pDesc)});\n",
+    "  void GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,\n"
+    "                           MTLCompiledGraphicsPipeline **ppPipeline) override {\n"
+    "    static const bool shared_hits = env::getEnvVar(\"MADEIRA_DXMT_PSO_SHARED_LOCK\") != \"0\";\n"
+    "    if (shared_hits) {\n"
+    "      {\n"
+    "        std::shared_lock<std::shared_mutex> lock(mutex_);\n"
+    "        if (auto iter = pipelines_.find(*pDesc); iter != pipelines_.end()) {\n"
+    "          *ppPipeline = iter->second.get();\n"
+    "          return;\n"
+    "        }\n"
+    "      }\n"
+    "      std::unique_lock<std::shared_mutex> lock(mutex_);\n"
+    "      if (auto iter = pipelines_.find(*pDesc); iter != pipelines_.end()) {\n"
+    "        *ppPipeline = iter->second.get();\n"
+    "        return;\n"
+    "      }\n"
+    "      auto [iter, inserted] = pipelines_.insert({*pDesc, CreateGraphicsPipeline(device, pDesc)});\n"
+    "      if (!inserted) {\n"
+    "        D3D11_ASSERT(0 && \"duplicated graphics pipeline\");\n"
+    "      } else {\n"
+    "        scheduler_.submit(iter->second.get());\n"
+    "      }\n"
+    "      *ppPipeline = iter->second.get();\n"
+    "      return;\n"
+    "    }\n"
+    "    std::unique_lock<std::shared_mutex> lock(mutex_);\n"
+    "\n"
+    "    if (auto iter = pipelines_.find(*pDesc); iter != pipelines_.end()) {\n"
+    "      *ppPipeline = iter->second.get();\n"
+    "      return;\n"
+    "    }\n"
+    "    auto [iter, inserted] = pipelines_.insert({*pDesc, CreateGraphicsPipeline(device, pDesc)});\n",
+    marker="shared_hits) {\n      {\n        std::shared_lock<std::shared_mutex> lock(mutex_);",
+)
+must(
+    pso,
+    "    std::lock_guard<dxmt::mutex> lock(mutex_gs_);\n"
+    "\n"
+    "    if (auto iter = pipelines_gs_.find(*pDesc); iter != pipelines_gs_.end()) {\n",
+    "    std::shared_lock<std::shared_mutex> shared(mutex_gs_, std::defer_lock);\n"
+    "    std::unique_lock<std::shared_mutex> unique(mutex_gs_, std::defer_lock);\n"
+    "    static const bool shared_hits = env::getEnvVar(\"MADEIRA_DXMT_PSO_SHARED_LOCK\") != \"0\";\n"
+    "    if (shared_hits) {\n"
+    "      shared.lock();\n"
+    "      if (auto iter = pipelines_gs_.find(*pDesc); iter != pipelines_gs_.end()) {\n"
+    "        *ppPipeline = iter->second.get();\n"
+    "        return;\n"
+    "      }\n"
+    "      shared.unlock();\n"
+    "    }\n"
+    "    unique.lock();\n"
+    "\n"
+    "    if (auto iter = pipelines_gs_.find(*pDesc); iter != pipelines_gs_.end()) {\n",
+    marker="std::shared_lock<std::shared_mutex> shared(mutex_gs_",
+)
+must(
+    pso,
+    "    std::lock_guard<dxmt::mutex> lock(mutex_ts_);\n"
+    "\n"
+    "    if (auto iter = pipelines_ts_.find(*pDesc); iter != pipelines_ts_.end()) {\n",
+    "    std::shared_lock<std::shared_mutex> shared(mutex_ts_, std::defer_lock);\n"
+    "    std::unique_lock<std::shared_mutex> unique(mutex_ts_, std::defer_lock);\n"
+    "    static const bool shared_hits = env::getEnvVar(\"MADEIRA_DXMT_PSO_SHARED_LOCK\") != \"0\";\n"
+    "    if (shared_hits) {\n"
+    "      shared.lock();\n"
+    "      if (auto iter = pipelines_ts_.find(*pDesc); iter != pipelines_ts_.end()) {\n"
+    "        *ppPipeline = iter->second.get();\n"
+    "        return;\n"
+    "      }\n"
+    "      shared.unlock();\n"
+    "    }\n"
+    "    unique.lock();\n"
+    "\n"
+    "    if (auto iter = pipelines_ts_.find(*pDesc); iter != pipelines_ts_.end()) {\n",
+    marker="std::shared_lock<std::shared_mutex> shared(mutex_ts_",
+)
+must(
+    pso,
+    "   std::lock_guard<dxmt::mutex> lock(mutex_cs_);\n"
+    "\n"
+    "    if (auto iter = pipelines_cs_.find(pDesc->ComputeShader); iter != pipelines_cs_.end()) {\n",
+    "    std::shared_lock<std::shared_mutex> shared(mutex_cs_, std::defer_lock);\n"
+    "    std::unique_lock<std::shared_mutex> unique(mutex_cs_, std::defer_lock);\n"
+    "    static const bool shared_hits = env::getEnvVar(\"MADEIRA_DXMT_PSO_SHARED_LOCK\") != \"0\";\n"
+    "    if (shared_hits) {\n"
+    "      shared.lock();\n"
+    "      if (auto iter = pipelines_cs_.find(pDesc->ComputeShader); iter != pipelines_cs_.end()) {\n"
+    "        *ppPipeline = iter->second.get();\n"
+    "        return;\n"
+    "      }\n"
+    "      shared.unlock();\n"
+    "    }\n"
+    "    unique.lock();\n"
+    "\n"
+    "    if (auto iter = pipelines_cs_.find(pDesc->ComputeShader); iter != pipelines_cs_.end()) {\n",
+    marker="std::shared_lock<std::shared_mutex> shared(mutex_cs_",
+)
+
+must(
+    ctx,
+    "      EmitST([=, arg = managed_shader->arguments_info()](ArgumentEncodingContext &enc) {\n"
+    "        enc.encodeShaderResources<stage, kind>(reflection, arg, offset);\n"
+    "      });\n"
+    "      ShaderStage.Samplers.clear_dirty();\n"
+    "      ShaderStage.SRVs.clear_dirty();\n",
+    "      /* d3d11-arg-reuse: one dirty SRV rebuilt every shader-table slot. Copy\n"
+    "       * the previous table and rewrite only the dirty slots. Off: MADEIRA_DXMT_ARG_REUSE=0. */\n"
+    "      uint64_t srv_lo = 0, srv_hi = 0, samp = 0, uav = 0;\n"
+    "      for (unsigned slot = 0; slot < 64; slot++) {\n"
+    "        if (ShaderStage.SRVs.test_dirty(slot))\n"
+    "          srv_lo |= 1ull << slot;\n"
+    "        if (ShaderStage.SRVs.test_dirty(slot + 64))\n"
+    "          srv_hi |= 1ull << slot;\n"
+    "      }\n"
+    "      for (unsigned slot = 0; slot < 16; slot++) {\n"
+    "        if (ShaderStage.Samplers.test_dirty(slot))\n"
+    "          samp |= 1ull << slot;\n"
+    "      }\n"
+    "      if (stage == PipelineStage::Pixel || stage == PipelineStage::Compute) {\n"
+    "        for (unsigned slot = 0; slot < 64; slot++) {\n"
+    "          if (UAVBindingSet.test_dirty(slot))\n"
+    "            uav |= 1ull << slot;\n"
+    "        }\n"
+    "      }\n"
+    "      EmitST([=, arg = managed_shader->arguments_info()](ArgumentEncodingContext &enc) {\n"
+    "        enc.madeiraPrepareArgReuse(unsigned(stage), srv_lo, srv_hi, samp, uav);\n"
+    "        enc.encodeShaderResources<stage, kind>(reflection, arg, offset);\n"
+    "      });\n"
+    "      ShaderStage.Samplers.clear_dirty();\n"
+    "      ShaderStage.SRVs.clear_dirty();\n",
+    marker="d3d11-arg-reuse: one dirty SRV rebuilt",
+)
+
+dxmt_hpp = ROOT / "dxmt/src/dxmt/dxmt_context.hpp"
+must(
+    dxmt_hpp,
+    "  EncoderData encoder_head = {EncoderType::Null, nullptr, ~0ull};\n"
+    "  EncoderData *encoder_last = &encoder_head;\n"
+    "  EncoderData *encoder_current = nullptr;\n",
+    "  EncoderData encoder_head = {EncoderType::Null, nullptr, ~0ull};\n"
+    "  EncoderData *encoder_last = &encoder_head;\n"
+    "  EncoderData *encoder_current = nullptr;\n"
+    "  /* d3d11-arg-reuse: last shader table in this encoder, per stage. */\n"
+    "  uint64_t madeira_arg_prev_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n"
+    "  uint32_t madeira_arg_prev_qwords_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_lo_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_hi_[6] = {};\n"
+    "  uint64_t madeira_arg_samp_[6] = {};\n"
+    "  uint64_t madeira_arg_uav_[6] = {};\n"
+    "  EncoderData *madeira_arg_prev_encoder_ = nullptr;\n"
+    "  void madeiraPrepareArgReuse(unsigned stage, uint64_t srv_lo, uint64_t srv_hi, uint64_t samp, uint64_t uav) {\n"
+    "    madeira_arg_srv_lo_[stage] = srv_lo;\n"
+    "    madeira_arg_srv_hi_[stage] = srv_hi;\n"
+    "    madeira_arg_samp_[stage] = samp;\n"
+    "    madeira_arg_uav_[stage] = uav;\n"
+    "  }\n"
+    "  void madeiraResetArgReuse() {\n"
+    "    for (unsigned i = 0; i < 6; i++) {\n"
+    "      madeira_arg_prev_off_[i] = ~0ull;\n"
+    "      madeira_arg_prev_qwords_[i] = 0;\n"
+    "    }\n"
+    "    madeira_arg_prev_encoder_ = nullptr;\n"
+    "  }\n",
+    marker="d3d11-arg-reuse: last shader table",
+)
+
+must(
+    dxmt_cpp,
+    "#include \"dxmt_context.hpp\"\n"
+    "#if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */\n"
+    "#include <cstring>\n"
+    "#endif\n",
+    "#include \"dxmt_context.hpp\"\n"
+    "#include <cstring>\n",
+    marker="#include \"dxmt_context.hpp\"\n#include <cstring>\n",
+)
+must(
+    dxmt_cpp,
+    "  encoder_current = encoder_info;\n"
+    "\n"
+    "  currentFrameStatistics().render_pass_count++;\n",
+    "  encoder_current = encoder_info;\n"
+    "  madeiraResetArgReuse();\n"
+    "\n"
+    "  currentFrameStatistics().render_pass_count++;\n",
+    marker="madeiraResetArgReuse();\n\n  currentFrameStatistics().render_pass_count++;",
+)
+must(
+    dxmt_cpp,
+    "  encoder_current = encoder_info;\n"
+    "\n"
+    "  currentFrameStatistics().compute_pass_count++;\n",
+    "  encoder_current = encoder_info;\n"
+    "  madeiraResetArgReuse();\n"
+    "\n"
+    "  currentFrameStatistics().compute_pass_count++;\n",
+    marker="madeiraResetArgReuse();\n\n  currentFrameStatistics().compute_pass_count++;",
+)
+must(
+    dxmt_cpp,
+    "  auto BindingCount = reflection->NumArguments;\n"
+    "  uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);\n"
+    "\n"
+    "  auto &UAVBindingSet = stage == PipelineStage::Compute ? cs_uav_ : om_uav_;\n"
+    "\n"
+    "  for (unsigned i = 0; i < BindingCount; i++) {\n"
+    "    auto &arg = arguments[i];\n"
+    "    switch (arg.Type) {\n"
+    "    case SM50BindingType::ConstantBuffer: {\n"
+    "      DXMT_UNREACHABLE\n"
+    "    }\n"
+    "    case SM50BindingType::Sampler: {\n",
+    "  auto BindingCount = reflection->NumArguments;\n"
+    "  uint64_t *encoded_buffer = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(offset);\n"
+    "\n"
+    "  auto &UAVBindingSet = stage == PipelineStage::Compute ? cs_uav_ : om_uav_;\n"
+    "\n"
+    "  /* d3d11-arg-reuse: keep unchanged slots from the previous table in this encoder. */\n"
+    "  static const bool arg_reuse = env::getEnvVar(\"MADEIRA_DXMT_ARG_REUSE\") != \"0\";\n"
+    "  const unsigned stage_i = unsigned(stage);\n"
+    "  bool reuse_table = false;\n"
+    "  if (arg_reuse && madeira_arg_prev_encoder_ == encoder_current &&\n"
+    "      madeira_arg_prev_off_[stage_i] != ~0ull &&\n"
+    "      madeira_arg_prev_qwords_[stage_i] == reflection->ArgumentTableQwords) {\n"
+    "    uint64_t *prev = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(madeira_arg_prev_off_[stage_i]);\n"
+    "    std::memcpy(encoded_buffer, prev, size_t(reflection->ArgumentTableQwords) << 3);\n"
+    "    reuse_table = true;\n"
+    "  }\n"
+    "\n"
+    "  for (unsigned i = 0; i < BindingCount; i++) {\n"
+    "    auto &arg = arguments[i];\n"
+    "    switch (arg.Type) {\n"
+    "    case SM50BindingType::ConstantBuffer: {\n"
+    "      DXMT_UNREACHABLE\n"
+    "    }\n"
+    "    case SM50BindingType::Sampler: {\n"
+    "      if (reuse_table && arg.SM50BindingSlot < 16 &&\n"
+    "          !(madeira_arg_samp_[stage_i] & (1ull << arg.SM50BindingSlot)))\n"
+    "        break;\n",
+    marker="d3d11-arg-reuse: keep unchanged slots",
+)
+must(
+    dxmt_cpp,
+    "    case SM50BindingType::SRV: {\n"
+    "      auto slot = 128 * unsigned(stage) + arg.SM50BindingSlot;\n"
+    "      auto &srv = resview_[slot];\n",
+    "    case SM50BindingType::SRV: {\n"
+    "      if (reuse_table && arg.SM50BindingSlot < 128) {\n"
+    "        const bool dirty = arg.SM50BindingSlot < 64\n"
+    "                               ? (madeira_arg_srv_lo_[stage_i] & (1ull << arg.SM50BindingSlot))\n"
+    "                               : (madeira_arg_srv_hi_[stage_i] & (1ull << (arg.SM50BindingSlot - 64)));\n"
+    "        if (!dirty)\n"
+    "          break;\n"
+    "      }\n"
+    "      auto slot = 128 * unsigned(stage) + arg.SM50BindingSlot;\n"
+    "      auto &srv = resview_[slot];\n",
+    marker="if (reuse_table && arg.SM50BindingSlot < 128)",
+)
+must(
+    dxmt_cpp,
+    "    case SM50BindingType::UAV: {\n"
+    "      auto &uav = UAVBindingSet[arg.SM50BindingSlot];\n",
+    "    case SM50BindingType::UAV: {\n"
+    "      if (reuse_table && arg.SM50BindingSlot < 64 &&\n"
+    "          !(madeira_arg_uav_[stage_i] & (1ull << arg.SM50BindingSlot)))\n"
+    "        break;\n"
+    "      auto &uav = UAVBindingSet[arg.SM50BindingSlot];\n",
+    marker="reuse_table && arg.SM50BindingSlot < 64",
+)
+must(
+    dxmt_cpp,
+    "    } else {\n"
+    "      assert(0 && \"Not implemented or unreachable\");\n"
+    "    }\n"
+    "  }\n"
+    "}\n"
+    "\n"
+    "CounterAllocation *\n"
+    "ArgumentEncodingContext::getCounterAllocation(Rc<Counter> const &counter) {\n",
+    "    } else {\n"
+    "      assert(0 && \"Not implemented or unreachable\");\n"
+    "    }\n"
+    "  }\n"
+    "  madeira_arg_prev_off_[stage_i] = offset;\n"
+    "  madeira_arg_prev_qwords_[stage_i] = reflection->ArgumentTableQwords;\n"
+    "  madeira_arg_prev_encoder_ = encoder_current;\n"
+    "}\n"
+    "\n"
+    "CounterAllocation *\n"
+    "ArgumentEncodingContext::getCounterAllocation(Rc<Counter> const &counter) {\n",
+    marker="madeira_arg_prev_off_[stage_i] = offset;",
+)
+
+must(
+    dxmt_cpp,
+    "  /* pass-merge-compute-1: after the render/clear optimizer, so the list is in\n"
+    "   * its final order; off unless MADEIRA_PASS_MERGE_COMPUTE=1. */\n"
+    "  if (encoder_count > 1 && MadeiraPassMergeComputeOn())\n"
+    "    madeiraMergeAdjacentCompute(encoders, encoder_count);\n",
+    "  /* pass-merge-compute-1: after the render/clear optimizer, so the list is in\n"
+    "   * its final order; off unless MADEIRA_PASS_MERGE_COMPUTE=1. */\n"
+    "  if (encoder_count > 1 && MadeiraPassMergeComputeOn())\n"
+    "    madeiraMergeAdjacentCompute(encoders, encoder_count);\n"
+    "\n"
+    "  /* d3d11-pass-reorder: the optimizer returned SWAP and never moved a pass.\n"
+    "   * F1 LPM still flushed 42 render passes. Bubble a clear or render past a\n"
+    "   * later independent encoder, then merge again. Off: MADEIRA_PASS_REORDER=0. */\n"
+    "  static const bool pass_reorder = [] {\n"
+    "    const bool on = env::getEnvVar(\"MADEIRA_PASS_REORDER\") != \"0\";\n"
+    "    if (on)\n"
+    "      Logger::info(\"[pass-merge] rev=pass-reorder-1 on (MADEIRA_PASS_REORDER=0 turns it off)\");\n"
+    "    return on;\n"
+    "  }();\n"
+    "  if (encoder_count > 1 && pass_reorder) {\n"
+    "    for (unsigned j = 0; j + 1 < encoder_count; j++) {\n"
+    "      if (encoders[j]->type != EncoderType::Clear && encoders[j]->type != EncoderType::Render)\n"
+    "        continue;\n"
+    "      unsigned pos = j;\n"
+    "      for (unsigned i = j + 1; i < encoder_count; i++) {\n"
+    "        if (encoders[i]->type == EncoderType::Null)\n"
+    "          continue;\n"
+    "        if (checkEncoderRelation(encoders[pos], encoders[i]) == DXMT_ENCODER_LIST_OP_SYNCHRONIZE)\n"
+    "          break;\n"
+    "        if (encoders[pos]->type == EncoderType::Null)\n"
+    "          break;\n"
+    "        std::swap(encoders[pos], encoders[i]);\n"
+    "        pos = i;\n"
+    "      }\n"
+    "    }\n"
+    "    for (unsigned j = encoder_count - 2; j != ~0u; j--) {\n"
+    "      if (encoders[j]->type != EncoderType::Clear && encoders[j]->type != EncoderType::Render)\n"
+    "        continue;\n"
+    "      for (unsigned i = j + 1; i < encoder_count; i++) {\n"
+    "        if (encoders[i]->type == EncoderType::Null)\n"
+    "          continue;\n"
+    "        if (checkEncoderRelation(encoders[j], encoders[i]) == DXMT_ENCODER_LIST_OP_SYNCHRONIZE)\n"
+    "          break;\n"
+    "      }\n"
+    "    }\n"
+    "    if (MadeiraPassMergeComputeOn())\n"
+    "      madeiraMergeAdjacentCompute(encoders, encoder_count);\n"
+    "  }\n",
+    marker="d3d11-pass-reorder: the optimizer returned SWAP",
+)
+
+must(
+    lookup,
+    "  constexpr static size_t MAX_L1_ENTRIES = 128 * 1024; // Must be a power of 2\n",
+    "  /* fex-l1-256k: the 3182baf F1 LPM races filled the 128K cache on every\n"
+    "   * hot thread. 256K entries are 4MB. MADEIRA_FEX_L1_128K=1 keeps 128K. */\n"
+    "  constexpr static size_t MAX_L1_ENTRIES = 256 * 1024; // Must be a power of 2\n",
+    marker="fex-l1-256k: the 3182baf F1 LPM races filled",
+)
+must(
+    lookup,
+    "        if (CurrentL1Entries < MAX_L1_ENTRIES) {\n",
+    "        size_t madeira_l1_cap = MAX_L1_ENTRIES;\n"
+    "#ifdef FEX_IOS_HOST\n"
+    "        {\n"
+    "          static const bool l1_128k = [] {\n"
+    "            const char *e = std::getenv(\"MADEIRA_FEX_L1_128K\");\n"
+    "            return e && e[0] == '1' && e[1] == '\\0';\n"
+    "          }();\n"
+    "          if (l1_128k)\n"
+    "            madeira_l1_cap = 128 * 1024;\n"
+    "        }\n"
+    "#endif\n"
+    "        if (CurrentL1Entries < madeira_l1_cap) {\n",
+    marker="madeira_l1_cap = MAX_L1_ENTRIES",
 )
 
 print("F1 LPM performance patch applied")
