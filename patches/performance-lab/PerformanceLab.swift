@@ -275,14 +275,14 @@ struct PerformanceLabSettings: View {
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, starts those compiles when a draw is ready, skips identical binds, copies unchanged shader-table slots, and the FEX lookup cache can grow to 256K entries.")
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, starts those compiles when a draw is ready, skips identical binds, and the FEX lookup cache can grow to 256K entries.")
             }
             Section {
                 toggle("Keep Metal passes in draw order",
                        note: "Turns off the default pass reorder. Use this if a race flickers or a later pass draws too early. Frame rate can fall.",
                        keyPath: \.keepPassOrder)
                 toggle("Rebuild every shader-table slot",
-                       note: "Turns off copying unchanged shader-table slots. Use this if a texture or sampler stays stale after a bind. Encode work goes back up.",
+                       note: "Shader-table slots are already rebuilt on every encode, so this switch does not change the draw path. It stays so an older saved setting still opens.",
                        keyPath: \.rebuildShaderSlots)
                 toggle("Prefetch a pipeline that is already ready",
                        note: "Turns off the skip that avoids rebuilding a ready Metal pipeline on every draw. Use this if a draw uses the wrong pipeline.",

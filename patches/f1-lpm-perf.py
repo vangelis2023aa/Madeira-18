@@ -24,9 +24,9 @@ compile only when a draw or dispatch has the final state, dirties only the
 slots that hold a mapped dynamic buffer, rebuilds UAV bindings only when they
 change, merges adjacent compute passes, and gives the FEX L1 four ways.
 It also skips identical Direct3D 11 binds, skips a prefetch when the pipeline
-is already ready, takes a shared pipeline-cache lock on a hit, copies unchanged
-shader-table slots, reorders independent Metal passes, and raises the iOS FEX
-L1 ceiling to 256K entries.
+is already ready, takes a shared pipeline-cache lock on a hit, reorders
+independent Metal passes, and raises the iOS FEX L1 ceiling to 256K entries.
+Shader-table slots stay fully encoded so each pass still records its resources.
 
 MADEIRA_DXMT_PSO_ARCHIVE=0, MADEIRA_DXMT_PSO_PREFETCH=0,
 MADEIRA_DXMT_MAP_DIRTY_BOUND=0, MADEIRA_DXMT_UAV_DIRTY=0,
@@ -1001,6 +1001,7 @@ must(
     "  uint64_t madeira_arg_samp_[6] = {};\n"
     "  uint64_t madeira_arg_uav_[6] = {};\n"
     "  EncoderData *madeira_arg_prev_encoder_ = nullptr;\n"
+    "public:\n"
     "  void madeiraPrepareArgReuse(unsigned stage, uint64_t srv_lo, uint64_t srv_hi, uint64_t samp, uint64_t uav) {\n"
     "    madeira_arg_srv_lo_[stage] = srv_lo;\n"
     "    madeira_arg_srv_hi_[stage] = srv_hi;\n"
@@ -1013,7 +1014,8 @@ must(
     "      madeira_arg_prev_qwords_[i] = 0;\n"
     "    }\n"
     "    madeira_arg_prev_encoder_ = nullptr;\n"
-    "  }\n",
+    "  }\n"
+    "private:\n",
     marker="d3d11-arg-reuse: last shader table",
 )
 
@@ -1068,17 +1070,13 @@ must(
     "\n"
     "  auto &UAVBindingSet = stage == PipelineStage::Compute ? cs_uav_ : om_uav_;\n"
     "\n"
-    "  /* d3d11-arg-reuse: keep unchanged slots from the previous table in this encoder. */\n"
-    "  static const bool arg_reuse = env::getEnvVar(\"MADEIRA_DXMT_ARG_REUSE\") != \"0\";\n"
+    "  /* d3d11-arg-reuse: keep unchanged slots from the previous table in this encoder.\n"
+    "   * Every slot is encoded again. A copied table would skip\n"
+    "   * access(), and this encoder still has to record the resource. A rename also\n"
+    "   * changes the GPU address when Direct3D did not dirty the slot.\n"
+    "   * MADEIRA_DXMT_ARG_REUSE is kept so an older launch line still starts. */\n"
     "  const unsigned stage_i = unsigned(stage);\n"
-    "  bool reuse_table = false;\n"
-    "  if (arg_reuse && madeira_arg_prev_encoder_ == encoder_current &&\n"
-    "      madeira_arg_prev_off_[stage_i] != ~0ull &&\n"
-    "      madeira_arg_prev_qwords_[stage_i] == reflection->ArgumentTableQwords) {\n"
-    "    uint64_t *prev = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(madeira_arg_prev_off_[stage_i]);\n"
-    "    std::memcpy(encoded_buffer, prev, size_t(reflection->ArgumentTableQwords) << 3);\n"
-    "    reuse_table = true;\n"
-    "  }\n"
+    "  (void)stage_i;\n"
     "\n"
     "  for (unsigned i = 0; i < BindingCount; i++) {\n"
     "    auto &arg = arguments[i];\n"
@@ -1086,39 +1084,8 @@ must(
     "    case SM50BindingType::ConstantBuffer: {\n"
     "      DXMT_UNREACHABLE\n"
     "    }\n"
-    "    case SM50BindingType::Sampler: {\n"
-    "      if (reuse_table && arg.SM50BindingSlot < 16 &&\n"
-    "          !(madeira_arg_samp_[stage_i] & (1ull << arg.SM50BindingSlot)))\n"
-    "        break;\n",
+    "    case SM50BindingType::Sampler: {\n",
     marker="d3d11-arg-reuse: keep unchanged slots",
-)
-must(
-    dxmt_cpp,
-    "    case SM50BindingType::SRV: {\n"
-    "      auto slot = 128 * unsigned(stage) + arg.SM50BindingSlot;\n"
-    "      auto &srv = resview_[slot];\n",
-    "    case SM50BindingType::SRV: {\n"
-    "      if (reuse_table && arg.SM50BindingSlot < 128) {\n"
-    "        const bool dirty = arg.SM50BindingSlot < 64\n"
-    "                               ? (madeira_arg_srv_lo_[stage_i] & (1ull << arg.SM50BindingSlot))\n"
-    "                               : (madeira_arg_srv_hi_[stage_i] & (1ull << (arg.SM50BindingSlot - 64)));\n"
-    "        if (!dirty)\n"
-    "          break;\n"
-    "      }\n"
-    "      auto slot = 128 * unsigned(stage) + arg.SM50BindingSlot;\n"
-    "      auto &srv = resview_[slot];\n",
-    marker="if (reuse_table && arg.SM50BindingSlot < 128)",
-)
-must(
-    dxmt_cpp,
-    "    case SM50BindingType::UAV: {\n"
-    "      auto &uav = UAVBindingSet[arg.SM50BindingSlot];\n",
-    "    case SM50BindingType::UAV: {\n"
-    "      if (reuse_table && arg.SM50BindingSlot < 64 &&\n"
-    "          !(madeira_arg_uav_[stage_i] & (1ull << arg.SM50BindingSlot)))\n"
-    "        break;\n"
-    "      auto &uav = UAVBindingSet[arg.SM50BindingSlot];\n",
-    marker="reuse_table && arg.SM50BindingSlot < 64",
 )
 must(
     dxmt_cpp,
