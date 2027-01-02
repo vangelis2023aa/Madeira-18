@@ -5,34 +5,158 @@ on:
 
 # Public repo required: a private repo burns paid macOS minutes.
 # This job is long. First run can take several hours.
+# macos-26 ships Xcode 26.6 on Apple Silicon. The IPA still targets iOS 18.
+# The earlier Intel run spent hours in Homebrew; this job uses the Apple
+# Silicon runner that previously finished the engine IPA.
 jobs:
   engine:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - name: Checkout this repo (holds the iOS 18 patch)
         uses: actions/checkout@v4
 
+      - name: Show toolchain
+        run: |
+          ls /Applications | grep -i xcode
+          sudo xcode-select -s /Applications/Xcode.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          rustc --version || true
+          df -h
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/powershell /Users/runner/Library/Android \
+            /Applications/Xcode_26.0.1.app /Applications/Xcode_26.1.1.app \
+            /Applications/Xcode_26.2.app /Applications/Xcode_26.3.app \
+            /Applications/Xcode_26.4.1.app /Applications/Xcode_26.5.app || true
+          df -h
+
       - name: Clone Madeira
         run: |
-          git clone --recurse-submodules --depth 1 https://github.com/willfaust/Madeira.git madeira-src
+          git clone https://github.com/willfaust/Madeira.git madeira-src
           cd madeira-src
-          git submodule update --init --recursive --depth 1 || true
+          git rev-parse HEAD
+          # FEX pins an rpmalloc commit that only exists on the camhoc mirror.
+          . tools/build/rpmalloc-mirror.sh
+          git submodule update --init --recursive
 
-      - name: Apply iOS 18 classic JIT patch
-        run: python3 patches/ios18-classic-jit.py madeira-src
+      - name: Apply iOS 18 JIT patch
+        run: |
+          python3 patches/ios18-classic-jit.py madeira-src
+          python3 patches/ios18-xcode26-sdk.py madeira-src
+          python3 patches/performance-lab.py madeira-src
+          python3 patches/f1-lpm-perf.py madeira-src
+          grep -n "Performance Lab" madeira-src/app/Madeira/SettingsPages.swift
+          test -s madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "d3d11-pso-archive" madeira-src/dxmt/src/d3d11/d3d11_pipeline_cache.cpp
+          grep -n "d3d11-pso-draw-prefetch" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-map-dirty-bound" madeira-src/dxmt/src/d3d11/d3d11_context_imm.cpp
+          grep -n "d3d11-uav-dirty" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-compute-merge-default" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
+          grep -n "fex-l1-4way" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.h
+          grep -n "d3d11-identical-state" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pso-prefetch-ready" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pso-shared-lock" madeira-src/dxmt/src/d3d11/d3d11_pipeline_cache.cpp
+          grep -n "d3d11-arg-reuse" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
+          grep -n "d3d11-pass-reorder" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
+          grep -n "fex-l1-256k" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.h
+          grep -n "d3d11-argbuf-merge-default" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
+          grep -n "d3d11-table-reuse" madeira-src/dxmt/src/dxmt/dxmt_context.hpp
+          grep -n "fex-l1-start-128k" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.cpp
+          grep -n "d3d11-skip-occlusion" madeira-src/dxmt/src/d3d11/d3d11_context_imm.cpp
+          grep -n "d3d11-skip-occlusion-deferred" madeira-src/dxmt/src/d3d11/d3d11_context_def.cpp
+          grep -n "d3d11-flush-skip-same" madeira-src/dxmt/src/winemetal/unix/winemetal_unix.c
+          grep -n "Draw at 75% resolution" madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "PerformanceLab.scaledResolution" madeira-src/app/Madeira/Library.swift
+          grep -n "Keep Metal passes in draw order" madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "resolved under Documents" madeira-src/dxmt/src/winemetal/unix/winemetal_unix.c
+          ! grep -n "Hold 40 FPS in Low Power Mode" madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "jit_needs_txm_prepare" madeira-src/app/Madeira/JITAllocator.c
+          grep -n "MAP_JIT" madeira-src/app/Madeira/JITAllocator.c
+          grep -n "UISceneAccessory is missing from the iOS 26 SDK" madeira-src/app/Madeira/MadeiraApp.swift
+          grep -n "IPHONEOS_DEPLOYMENT_TARGET" madeira-src/app/Madeira.xcodeproj/project.pbxproj
+          grep -n "TXM on iOS 18 still needs madeira-jit.js" madeira-src/app/Madeira/StikJITHelper.swift
+          grep -R --include='*.swift' --include='*.m' -n "@available(iOS 26" madeira-src/app
 
       - name: Build tools
         run: |
-          brew install cmake ninja meson pkg-config autoconf automake libtool bison flex sevenzip llvm protobuf || true
+          brew install cmake ninja meson pkg-config autoconf automake libtool bison flex sevenzip llvm protobuf
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          rustup target add aarch64-apple-ios
+
+      - name: Restore native caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            madeira-src/toolchains
+            madeira-src/FEX/build-ios
+            madeira-src/wine/build-macos
+            madeira-src/wine/build-arm64ec
+            madeira-src/wine/build-i386
+            madeira-src/build/gnutls-ios/obj
+            madeira-src/build/ffmpeg/obj
+            madeira-src/build/freetype-ios/build
+            madeira-src/app/Madeira/i386-windows
+          key: madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-${{ github.run_id }}
+          restore-keys: |
+            madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-
+
+      - name: Build 32-bit Windows DLLs
+        working-directory: madeira-src
+        run: |
+          # tools/build-ipa.sh skips this farm on GitHub Actions and expects CI to
+          # have produced app/Madeira/i386-windows already.
+          if [[ -s app/Madeira/i386-windows/ntdll.dll ]]; then
+            echo "Using cached i386-windows/ntdll.dll"
+            exit 0
+          fi
+          export PATH="$(brew --prefix bison)/bin:$PATH"
+          tools/build/setup-llvm-mingw.sh
+          xcodebuild -downloadComponent MetalToolchain
+          tools/build/build-shader-headers.sh
+          build/wine-i386/build.sh
+          test -s app/Madeira/i386-windows/ntdll.dll
 
       - name: Build the IPA
         working-directory: madeira-src
         run: |
           chmod +x tools/build-ipa.sh
           bash tools/build-ipa.sh
+          test -s dist/Madeira.ipa
+          unzip -tq dist/Madeira.ipa
+          python3 - <<'PY'
+          import zipfile
+          z = zipfile.ZipFile("dist/Madeira.ipa")
+          names = z.namelist()
+          assert any(n.startswith("Payload/Madeira.app/") for n in names), names[:20]
+          info = [n for n in names if n.endswith("Payload/Madeira.app/Info.plist")]
+          print("IPA entries", len(names))
+          print("Info.plist", info)
+          PY
+
+      - name: Save native caches
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            madeira-src/toolchains
+            madeira-src/FEX/build-ios
+            madeira-src/wine/build-macos
+            madeira-src/wine/build-arm64ec
+            madeira-src/wine/build-i386
+            madeira-src/build/gnutls-ios/obj
+            madeira-src/build/ffmpeg/obj
+            madeira-src/build/freetype-ios/build
+            madeira-src/app/Madeira/i386-windows
+          key: madeira18-${{ hashFiles('patches/ios18-classic-jit.py') }}-${{ github.run_id }}
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
@@ -41,3 +165,15 @@ jobs:
           path: madeira-src/dist/Madeira.ipa
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Madeira18-engine-logs
+          path: |
+            madeira-src/wine/build-i386/madeira-i386-build.log
+            madeira-src/app/DerivedData/Logs/Build
+          if-no-files-found: ignore
+          retention-days: 7
