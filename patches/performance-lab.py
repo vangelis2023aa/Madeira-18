@@ -95,6 +95,20 @@ must(library,
      "        PerformanceLab.apply(entry: self)   // after game config; off leaves that config alone\n",
      marker="PerformanceLab.apply(entry: self)")
 must(library,
+     "    var launchResolution: String {\n"
+     "        let size = ResolutionChoices.effective(resolution)\n"
+     "        let wide = ownLine(\"env.MADEIRA_WIDE_MONITOR\") ?? MadeiraConfig.get(\"env.MADEIRA_WIDE_MONITOR\")\n"
+     "        guard desktop != true, wide == \"1\" || wide == \"720\" else { return size }\n"
+     "        return ResolutionChoices.atLeastWidescreen(size, minLines: wide == \"720\" ? 720 : 0)\n"
+     "    }\n",
+     "    var launchResolution: String {\n"
+     "        let size = PerformanceLab.scaledResolution(ResolutionChoices.effective(resolution), for: id)\n"
+     "        let wide = ownLine(\"env.MADEIRA_WIDE_MONITOR\") ?? MadeiraConfig.get(\"env.MADEIRA_WIDE_MONITOR\")\n"
+     "        guard desktop != true, wide == \"1\" || wide == \"720\" else { return size }\n"
+     "        return ResolutionChoices.atLeastWidescreen(size, minLines: wide == \"720\" ? 720 : 0)\n"
+     "    }\n",
+     marker="PerformanceLab.scaledResolution(ResolutionChoices.effective(resolution), for: id)")
+must(library,
      "        SessionSummary.shared.begin(title: entry.title)   // (session-summary) one line on how the session ran\n",
      "        SessionSummary.shared.begin(title: entry.title)   // (session-summary) one line on how the session ran\n"
      "        PerformanceLabSampler.shared.begin(title: entry.title)\n",
@@ -139,9 +153,33 @@ must(bridge,
      "                        setenv(\"MADEIRA_DXMT_PSO_PREFETCH_READY\", \"0\", 1);\n"
      "                    if (getenv(\"MADEIRA_FEX_L1_128K\") && !strcmp(getenv(\"MADEIRA_FEX_L1_128K\"), \"1\"))\n"
      "                        setenv(\"MADEIRA_FEX_L1_128K\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_LAB_DRAW_SCALE\") && getenv(\"MADEIRA_LAB_DRAW_SCALE\")[0])\n"
+     "                        setenv(\"MADEIRA_LAB_DRAW_SCALE\", getenv(\"MADEIRA_LAB_DRAW_SCALE\"), 1);\n"
+     "                    if (getenv(\"FEX_MAXINST\") && !strcmp(getenv(\"FEX_MAXINST\"), \"15000\"))\n"
+     "                        setenv(\"FEX_MAXINST\", \"15000\", 1);\n"
+     "                    if (getenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\") && !strcmp(getenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_SCREEN_FX\") && !strcmp(getenv(\"MADEIRA_SCREEN_FX\"), \"0\"))\n"
+     "                        setenv(\"MADEIRA_SCREEN_FX\", \"0\", 1);\n"
      "                    fprintf(stderr, \"[perf-lab] kept this game's lab switches after config export\\n\");\n"
      "                }\n"
      "                /* openssl-old-sha (env.MADEIRA_OPENSSL_OLD_SHA = 0 turns it off).",
      marker="setenv(\"MADEIRA_DXMT_ASYNC_PSO\", \"1\", 1)")
+must(bridge,
+     "                    if (getenv(\"MADEIRA_FEX_L1_128K\") && !strcmp(getenv(\"MADEIRA_FEX_L1_128K\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_FEX_L1_128K\", \"1\", 1);\n"
+     "                    fprintf(stderr, \"[perf-lab] kept this game's lab switches after config export\\n\");\n",
+     "                    if (getenv(\"MADEIRA_FEX_L1_128K\") && !strcmp(getenv(\"MADEIRA_FEX_L1_128K\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_FEX_L1_128K\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_LAB_DRAW_SCALE\") && getenv(\"MADEIRA_LAB_DRAW_SCALE\")[0])\n"
+     "                        setenv(\"MADEIRA_LAB_DRAW_SCALE\", getenv(\"MADEIRA_LAB_DRAW_SCALE\"), 1);\n"
+     "                    if (getenv(\"FEX_MAXINST\") && !strcmp(getenv(\"FEX_MAXINST\"), \"15000\"))\n"
+     "                        setenv(\"FEX_MAXINST\", \"15000\", 1);\n"
+     "                    if (getenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\") && !strcmp(getenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\"), \"1\"))\n"
+     "                        setenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\", \"1\", 1);\n"
+     "                    if (getenv(\"MADEIRA_SCREEN_FX\") && !strcmp(getenv(\"MADEIRA_SCREEN_FX\"), \"0\"))\n"
+     "                        setenv(\"MADEIRA_SCREEN_FX\", \"0\", 1);\n"
+     "                    fprintf(stderr, \"[perf-lab] kept this game's lab switches after config export\\n\");\n",
+     marker="setenv(\"MADEIRA_DXMT_SKIP_OCCLUSION\", \"1\", 1)")
 
 print("Performance Lab patch applied")

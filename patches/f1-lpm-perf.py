@@ -28,12 +28,21 @@ is already ready, takes a shared pipeline-cache lock on a hit, reorders
 independent Metal passes, and raises the iOS FEX L1 ceiling to 256K entries.
 Shader-table slots stay fully encoded so each pass still records its resources.
 
+The 989b57c IPA did not raise the measured 40 fps. Encode replay is still
+about 9.4 ms and flush about 5.6 ms, with 42 render passes. This follow-up
+merges render passes that only differed by argument buffer, reuses a shader
+or constant table when access() still records the same GPU addresses, starts
+the iOS FEX L1 at 128K entries instead of growing from 8K, and skips a Metal
+pipeline or buffer-offset bind when that encoder already has the same state.
+
 MADEIRA_DXMT_PSO_ARCHIVE=0, MADEIRA_DXMT_PSO_PREFETCH=0,
 MADEIRA_DXMT_MAP_DIRTY_BOUND=0, MADEIRA_DXMT_UAV_DIRTY=0,
 MADEIRA_PASS_MERGE_COMPUTE=0, MADEIRA_DXMT_IDENTICAL_STATE=0,
 MADEIRA_DXMT_PSO_PREFETCH_READY=0, MADEIRA_DXMT_PSO_SHARED_LOCK=0,
-MADEIRA_DXMT_ARG_REUSE=0, MADEIRA_PASS_REORDER=0, or
-MADEIRA_FEX_L1_128K=1 restores the matching old path.
+MADEIRA_DXMT_ARG_REUSE=0, MADEIRA_PASS_REORDER=0,
+MADEIRA_FEX_L1_128K=1, MADEIRA_PASS_MERGE_ARGBUF=0,
+MADEIRA_DXMT_TABLE_REUSE=0, MADEIRA_FEX_L1_START_MIN=1, or
+MADEIRA_WMT_SKIP_REDUNDANT=0 restores the matching old path.
 """
 from pathlib import Path
 import sys
@@ -1187,6 +1196,644 @@ must(
     "#endif\n"
     "        if (CurrentL1Entries < madeira_l1_cap) {\n",
     marker="madeira_l1_cap = MAX_L1_ENTRIES",
+)
+
+# --- 989b57c follow-up: IPA did not raise FPS; encode replay ~9.4 ms, 42 render passes ---
+
+must(
+    dxmt_cpp,
+    " * Off by default; MADEIRA_PASS_MERGE_ARGBUF=1 turns it on (any value but 0).\n"
+    " * Never in the 32-bit (i386) build, whose commands can carry the argument\n"
+    " * buffer's GPU address, and never for passes that use geometry,\n"
+    " * tessellation or emulated stream output (they bind the argument buffer to\n"
+    " * more stages and slots than the re-bind below covers). */\n"
+    "bool\n"
+    "ArgumentEncodingContext::madeiraPassMergeArgbufAllowed(RenderEncoderData *r0, RenderEncoderData *r1) {\n"
+    "#if defined(__i386__)\n"
+    "  (void)r0;\n"
+    "  (void)r1;\n"
+    "  return false;\n"
+    "#else\n"
+    "  static const bool enabled = [] {\n"
+    "    const std::string value = env::getEnvVar(\"MADEIRA_PASS_MERGE_ARGBUF\");\n"
+    "    const bool on = !value.empty() && value != \"0\";\n"
+    "    if (on)\n"
+    "      Logger::info(\"[pass-merge] rev=pass-merge-argbuf-1 on (MADEIRA_PASS_MERGE_ARGBUF=0 or unset turns it off)\");\n"
+    "    return on;\n"
+    "  }();\n",
+    " * On unless MADEIRA_PASS_MERGE_ARGBUF=0. The 3182baf F1 LPM races kept 42\n"
+    " * render passes; a later reorder can leave two matching passes with different\n"
+    " * argument buffers. d3d11-argbuf-merge-default.\n"
+    " * Never in the 32-bit (i386) build, whose commands can carry the argument\n"
+    " * buffer's GPU address, and never for passes that use geometry,\n"
+    " * tessellation or emulated stream output (they bind the argument buffer to\n"
+    " * more stages and slots than the re-bind below covers). */\n"
+    "bool\n"
+    "ArgumentEncodingContext::madeiraPassMergeArgbufAllowed(RenderEncoderData *r0, RenderEncoderData *r1) {\n"
+    "#if defined(__i386__)\n"
+    "  (void)r0;\n"
+    "  (void)r1;\n"
+    "  return false;\n"
+    "#else\n"
+    "  static const bool enabled = [] {\n"
+    "    const std::string value = env::getEnvVar(\"MADEIRA_PASS_MERGE_ARGBUF\");\n"
+    "    const bool on = value != \"0\";\n"
+    "    if (on)\n"
+    "      Logger::info(\"[pass-merge] rev=pass-merge-argbuf-1 on (MADEIRA_PASS_MERGE_ARGBUF=0 turns it off)\");\n"
+    "    return on;\n"
+    "  }();\n",
+    marker="d3d11-argbuf-merge-default",
+)
+
+must(
+    dxmt_hpp,
+    "  uint64_t madeira_arg_prev_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n"
+    "  uint32_t madeira_arg_prev_qwords_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_lo_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_hi_[6] = {};\n"
+    "  uint64_t madeira_arg_samp_[6] = {};\n"
+    "  uint64_t madeira_arg_uav_[6] = {};\n"
+    "  EncoderData *madeira_arg_prev_encoder_ = nullptr;\n",
+    "  uint64_t madeira_arg_prev_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n"
+    "  uint32_t madeira_arg_prev_qwords_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_lo_[6] = {};\n"
+    "  uint64_t madeira_arg_srv_hi_[6] = {};\n"
+    "  uint64_t madeira_arg_samp_[6] = {};\n"
+    "  uint64_t madeira_arg_uav_[6] = {};\n"
+    "  EncoderData *madeira_arg_prev_encoder_ = nullptr;\n"
+    "  /* d3d11-table-reuse: last constant table and last bound offsets in this encoder. */\n"
+    "  uint64_t madeira_cb_prev_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n"
+    "  uint32_t madeira_cb_prev_qwords_[6] = {};\n"
+    "  uint64_t madeira_bound_arg_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n"
+    "  uint64_t madeira_bound_cb_off_[6] = {~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};\n",
+    marker="d3d11-table-reuse: last constant table",
+)
+must(
+    dxmt_hpp,
+    "  void madeiraResetArgReuse() {\n"
+    "    for (unsigned i = 0; i < 6; i++) {\n"
+    "      madeira_arg_prev_off_[i] = ~0ull;\n"
+    "      madeira_arg_prev_qwords_[i] = 0;\n"
+    "    }\n"
+    "    madeira_arg_prev_encoder_ = nullptr;\n"
+    "  }\n",
+    "  void madeiraResetArgReuse() {\n"
+    "    for (unsigned i = 0; i < 6; i++) {\n"
+    "      madeira_arg_prev_off_[i] = ~0ull;\n"
+    "      madeira_arg_prev_qwords_[i] = 0;\n"
+    "      madeira_cb_prev_off_[i] = ~0ull;\n"
+    "      madeira_cb_prev_qwords_[i] = 0;\n"
+    "      madeira_bound_arg_off_[i] = ~0ull;\n"
+    "      madeira_bound_cb_off_[i] = ~0ull;\n"
+    "    }\n"
+    "    madeira_arg_prev_encoder_ = nullptr;\n"
+    "  }\n"
+    "  uint64_t madeiraReuseEncodedTable(unsigned stage, uint64_t offset, uint32_t qwords, bool compute, bool constant) {\n"
+    "    /* d3d11-table-reuse: every slot already called access() and makeResident.\n"
+    "     * If the new table matches the previous one in this encoder, bind that\n"
+    "     * earlier table. A rename changes the GPU address, so the bytes differ\n"
+    "     * and the new table stays. Off: MADEIRA_DXMT_TABLE_REUSE=0. */\n"
+    "    static const bool on = env::getEnvVar(\"MADEIRA_DXMT_TABLE_REUSE\") != \"0\";\n"
+    "    uint64_t *prev_off = constant ? madeira_cb_prev_off_ : madeira_arg_prev_off_;\n"
+    "    uint32_t *prev_qwords = constant ? madeira_cb_prev_qwords_ : madeira_arg_prev_qwords_;\n"
+    "    uint64_t bind = offset;\n"
+    "    if (on && madeira_arg_prev_encoder_ == encoder_current && prev_off[stage] != ~0ull &&\n"
+    "        prev_qwords[stage] == qwords && qwords) {\n"
+    "      uint64_t *now = compute ? getMappedArgumentBuffer<uint64_t, true>(offset)\n"
+    "                              : getMappedArgumentBuffer<uint64_t, false>(offset);\n"
+    "      uint64_t *prev = compute ? getMappedArgumentBuffer<uint64_t, true>(prev_off[stage])\n"
+    "                               : getMappedArgumentBuffer<uint64_t, false>(prev_off[stage]);\n"
+    "      if (!std::memcmp(prev, now, size_t(qwords) * sizeof(uint64_t)))\n"
+    "        bind = prev_off[stage];\n"
+    "    }\n"
+    "    prev_off[stage] = bind;\n"
+    "    prev_qwords[stage] = qwords;\n"
+    "    madeira_arg_prev_encoder_ = encoder_current;\n"
+    "    return bind;\n"
+    "  }\n",
+    marker="d3d11-table-reuse: every slot already called access()",
+)
+
+must(
+    dxmt_cpp,
+    "  if constexpr (stage == PipelineStage::Compute) {\n"
+    "    auto &cmd = encodeComputeCommand<wmtcmd_compute_setbufferoffset>();\n"
+    "    cmd.type = WMTComputeCommandSetBufferOffset;\n"
+    "    cmd.offset = getFinalArgumentBufferOffset<true>(offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_CONSTANT_BUFFER;\n"
+    "  } else {\n"
+    "    auto &cmd = encodeRenderCommand<wmtcmd_render_setbufferoffset>();\n"
+    "    cmd.offset = getFinalArgumentBufferOffset(offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_CONSTANT_BUFFER;\n",
+    "  uint64_t bind_offset = madeiraReuseEncodedTable(unsigned(stage), offset, reflection->NumConstantBuffers,\n"
+    "                                                stage == PipelineStage::Compute, true);\n"
+    "  if (madeira_bound_cb_off_[unsigned(stage)] == bind_offset)\n"
+    "    return;\n"
+    "  madeira_bound_cb_off_[unsigned(stage)] = bind_offset;\n"
+    "  if constexpr (stage == PipelineStage::Compute) {\n"
+    "    auto &cmd = encodeComputeCommand<wmtcmd_compute_setbufferoffset>();\n"
+    "    cmd.type = WMTComputeCommandSetBufferOffset;\n"
+    "    cmd.offset = getFinalArgumentBufferOffset<true>(bind_offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_CONSTANT_BUFFER;\n"
+    "  } else {\n"
+    "    auto &cmd = encodeRenderCommand<wmtcmd_render_setbufferoffset>();\n"
+    "    cmd.offset = getFinalArgumentBufferOffset(bind_offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_CONSTANT_BUFFER;\n",
+    marker="madeiraReuseEncodedTable(unsigned(stage), offset, reflection->NumConstantBuffers",
+)
+
+must(
+    dxmt_cpp,
+    "  if constexpr (stage == PipelineStage::Compute) {\n"
+    "    auto &cmd = encodeComputeCommand<wmtcmd_compute_setbufferoffset>();\n"
+    "    cmd.type = WMTComputeCommandSetBufferOffset;\n"
+    "    cmd.offset = getFinalArgumentBufferOffset<true>(offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_ARGUMENT_TABLE;\n"
+    "  } else {\n"
+    "    auto &cmd = encodeRenderCommand<wmtcmd_render_setbufferoffset>();\n"
+    "    cmd.offset = getFinalArgumentBufferOffset(offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_ARGUMENT_TABLE;\n",
+    "  uint64_t bind_offset = madeiraReuseEncodedTable(unsigned(stage), offset, reflection->ArgumentTableQwords,\n"
+    "                                                stage == PipelineStage::Compute, false);\n"
+    "  if (madeira_bound_arg_off_[unsigned(stage)] == bind_offset) {\n"
+    "    madeira_arg_prev_off_[stage_i] = bind_offset;\n"
+    "    madeira_arg_prev_qwords_[stage_i] = reflection->ArgumentTableQwords;\n"
+    "    madeira_arg_prev_encoder_ = encoder_current;\n"
+    "    return;\n"
+    "  }\n"
+    "  madeira_bound_arg_off_[unsigned(stage)] = bind_offset;\n"
+    "  if constexpr (stage == PipelineStage::Compute) {\n"
+    "    auto &cmd = encodeComputeCommand<wmtcmd_compute_setbufferoffset>();\n"
+    "    cmd.type = WMTComputeCommandSetBufferOffset;\n"
+    "    cmd.offset = getFinalArgumentBufferOffset<true>(bind_offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_ARGUMENT_TABLE;\n"
+    "  } else {\n"
+    "    auto &cmd = encodeRenderCommand<wmtcmd_render_setbufferoffset>();\n"
+    "    cmd.offset = getFinalArgumentBufferOffset(bind_offset);\n"
+    "    cmd.index = SM50_BINDING_INDEX_ARGUMENT_TABLE;\n",
+    marker="madeiraReuseEncodedTable(unsigned(stage), offset, reflection->ArgumentTableQwords",
+)
+must(
+    dxmt_cpp,
+    "  madeira_arg_prev_off_[stage_i] = offset;\n"
+    "  madeira_arg_prev_qwords_[stage_i] = reflection->ArgumentTableQwords;\n"
+    "  madeira_arg_prev_encoder_ = encoder_current;\n"
+    "}\n",
+    "  madeira_arg_prev_off_[stage_i] = bind_offset;\n"
+    "  madeira_arg_prev_qwords_[stage_i] = reflection->ArgumentTableQwords;\n"
+    "  madeira_arg_prev_encoder_ = encoder_current;\n"
+    "}\n",
+    marker="madeira_arg_prev_off_[stage_i] = bind_offset;",
+)
+
+lookup_cpp = ROOT / "FEX/FEXCore/Source/Interface/Core/LookupCache.cpp"
+must(
+    lookup_cpp,
+    "  if (DynamicL1Cache()) {\n"
+    "    // Start at minimum size when dynamic.\n"
+    "    L1PointerMask = MIN_L1_ENTRIES - 1;\n"
+    "  } else {\n",
+    "  if (DynamicL1Cache()) {\n"
+    "    // Start at minimum size when dynamic.\n"
+    "    L1PointerMask = MIN_L1_ENTRIES - 1;\n"
+    "#ifdef FEX_IOS_HOST\n"
+    "    /* fex-l1-start-128k: the 3182baf F1 LPM races filled the L1, and a\n"
+    "     * dynamic cache starts at 8K and grows once a second. Start at 128K so\n"
+    "     * the race does not spend those seconds in C++ lookup misses. The\n"
+    "     * allocation is already the 256K ceiling. MADEIRA_FEX_L1_START_MIN=1\n"
+    "     * keeps the 8K start. MADEIRA_FEX_L1_128K=1 still caps growth. */\n"
+    "    {\n"
+    "      const char *start_min = std::getenv(\"MADEIRA_FEX_L1_START_MIN\");\n"
+    "      if (!(start_min && start_min[0] == '1' && start_min[1] == '\\0')) {\n"
+    "        CurrentL1Entries = 128 * 1024;\n"
+    "        L1PointerMask = CurrentL1Entries - 1;\n"
+    "      }\n"
+    "    }\n"
+    "#endif\n"
+    "  } else {\n",
+    marker="fex-l1-start-128k: the 3182baf F1 LPM races filled",
+)
+
+imm_ctx = ROOT / "dxmt/src/d3d11/d3d11_context_imm.cpp"
+must(
+    imm_ctx,
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->Begin())\n"
+    "        EmitST([query = Rc(query)](ArgumentEncodingContext &enc) mutable {\n"
+    "          enc.beginVisibilityResultQuery(std::move(query));\n"
+    "        });\n"
+    "      break;\n"
+    "    }\n",
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      /* d3d11-skip-occlusion: Lab option. Off unless MADEIRA_DXMT_SKIP_OCCLUSION=1. */\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion)\n"
+    "        break;\n"
+    "      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->Begin())\n"
+    "        EmitST([query = Rc(query)](ArgumentEncodingContext &enc) mutable {\n"
+    "          enc.beginVisibilityResultQuery(std::move(query));\n"
+    "        });\n"
+    "      break;\n"
+    "    }\n",
+    marker="d3d11-skip-occlusion: Lab option",
+)
+must(
+    imm_ctx,
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->End()) {\n",
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion)\n"
+    "        break;\n"
+    "      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->End()) {\n",
+    marker="skip_occlusion)\n        break;\n      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->End())",
+)
+must(
+    imm_ctx,
+    "    case D3D11_QUERY_OCCLUSION: {\n"
+    "      uint64_t null_data;\n"
+    "      uint64_t *data_ptr = pData ? (uint64_t *)pData : &null_data;\n"
+    "      hr = GetOcclusionData(static_cast<MTLD3D11OcclusionQuery *>(pAsync), data_ptr, GetDataFlags);\n"
+    "      break;\n"
+    "    }\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      BOOL null_data;\n"
+    "      BOOL *data_ptr = pData ? (BOOL *)pData : &null_data;\n"
+    "      hr = GetOcclusionData(static_cast<MTLD3D11OcclusionQuery *>(pAsync), data_ptr, GetDataFlags);\n"
+    "      break;\n"
+    "    }\n",
+    "    case D3D11_QUERY_OCCLUSION: {\n"
+    "      uint64_t null_data;\n"
+    "      uint64_t *data_ptr = pData ? (uint64_t *)pData : &null_data;\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion) {\n"
+    "        *data_ptr = 1; /* report visible so a waiting game does not stall */\n"
+    "        hr = S_OK;\n"
+    "      } else {\n"
+    "        hr = GetOcclusionData(static_cast<MTLD3D11OcclusionQuery *>(pAsync), data_ptr, GetDataFlags);\n"
+    "      }\n"
+    "      break;\n"
+    "    }\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      BOOL null_data;\n"
+    "      BOOL *data_ptr = pData ? (BOOL *)pData : &null_data;\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion) {\n"
+    "        *data_ptr = TRUE;\n"
+    "        hr = S_OK;\n"
+    "      } else {\n"
+    "        hr = GetOcclusionData(static_cast<MTLD3D11OcclusionQuery *>(pAsync), data_ptr, GetDataFlags);\n"
+    "      }\n"
+    "      break;\n"
+    "    }\n",
+    marker="report visible so a waiting game does not stall",
+)
+
+defn_ctx = ROOT / "dxmt/src/d3d11/d3d11_context_def.cpp"
+must(
+    defn_ctx,
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      auto building_query = ctx_state.building_visibility_queries.find(pAsync);\n",
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      /* d3d11-skip-occlusion-deferred: Lab option. Off unless MADEIRA_DXMT_SKIP_OCCLUSION=1. */\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion)\n"
+    "        break;\n"
+    "      auto building_query = ctx_state.building_visibility_queries.find(pAsync);\n",
+    marker="d3d11-skip-occlusion-deferred: Lab option",
+)
+must(
+    defn_ctx,
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      auto building_query = ctx_state.building_visibility_queries.find(pAsync);\n"
+    "      if (building_query == ctx_state.building_visibility_queries.end()) {\n",
+    "    case D3D11_QUERY_OCCLUSION:\n"
+    "    case D3D11_QUERY_OCCLUSION_PREDICATE: {\n"
+    "      static const bool skip_occlusion = env::getEnvVar(\"MADEIRA_DXMT_SKIP_OCCLUSION\") == \"1\";\n"
+    "      if (skip_occlusion)\n"
+    "        break;\n"
+    "      auto building_query = ctx_state.building_visibility_queries.find(pAsync);\n"
+    "      if (building_query == ctx_state.building_visibility_queries.end()) {\n",
+    marker="skip_occlusion)\n        break;\n      auto building_query = ctx_state.building_visibility_queries.find(pAsync);\n      if (building_query == ctx_state.building_visibility_queries.end())",
+)
+
+must(
+    unix,
+    "static int wmt_nil_pso_skip_on(void) {\n",
+    "/* d3d11-flush-skip-same: F1 LPM flush is about 5.6 ms. A race rebinds the\n"
+    " * same Metal pipeline and argument-buffer offsets many times. Skip the\n"
+    " * Metal call when this encoder already has that state. Off:\n"
+    " * MADEIRA_WMT_SKIP_REDUNDANT=0. */\n"
+    "static int wmt_skip_redundant_on(void) {\n"
+    "  static int on = -1;\n"
+    "  if (on < 0) {\n"
+    "    const char *e = getenv(\"MADEIRA_WMT_SKIP_REDUNDANT\");\n"
+    "    on = !(e && e[0] == '0' && e[1] == '\\0');\n"
+    "    if (on)\n"
+    "      fprintf(stderr, \"[flush-skip] rev=d3d11-flush-skip-same on (MADEIRA_WMT_SKIP_REDUNDANT=0 turns it off)\\n\");\n"
+    "  }\n"
+    "  return on;\n"
+    "}\n"
+    "\n"
+    "static int wmt_nil_pso_skip_on(void) {\n",
+    marker="d3d11-flush-skip-same: F1 LPM flush is about 5.6 ms",
+)
+must(
+    unix,
+    "  id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)params->encoder;\n"
+    "  MTLSize threadgroup_size = {0, 0, 0};\n"
+    "  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */\n",
+    "  id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)params->encoder;\n"
+    "  MTLSize threadgroup_size = {0, 0, 0};\n"
+    "  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */\n"
+    "  const int skip_same = wmt_skip_redundant_on();\n"
+    "  obj_handle_t last_pso = 0;\n"
+    "  uint64_t last_off[32];\n"
+    "  memset(last_off, 0xff, sizeof last_off);\n",
+    marker="memset(last_off, 0xff, sizeof last_off);",
+)
+must(
+    unix,
+    "    case WMTComputeCommandSetPSO: {\n"
+    "      struct wmtcmd_compute_setpso *body = (struct wmtcmd_compute_setpso *)next;\n"
+    "      if (!body->pso) {\n"
+    "        wmt_nil_pso_note(1);\n"
+    "        if (wmt_nil_pso_skip_on()) {\n"
+    "          nil_pso = YES;\n"
+    "          break;\n"
+    "        }\n"
+    "      } else {\n"
+    "        nil_pso = NO;\n"
+    "      }\n"
+    "      [encoder setComputePipelineState:(id<MTLComputePipelineState>)body->pso];\n"
+    "      threadgroup_size.width = body->threadgroup_size.width;\n"
+    "      threadgroup_size.height = body->threadgroup_size.height;\n"
+    "      threadgroup_size.depth = body->threadgroup_size.depth;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTComputeCommandSetBuffer: {\n"
+    "      struct wmtcmd_compute_setbuffer *body = (struct wmtcmd_compute_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"compute setBuffer\");\n"
+    "      [encoder setBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTComputeCommandSetBufferOffset: {\n"
+    "      struct wmtcmd_compute_setbufferoffset *body = (struct wmtcmd_compute_setbufferoffset *)next;\n"
+    "      [encoder setBufferOffset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n",
+    "    case WMTComputeCommandSetPSO: {\n"
+
+
+    "      struct wmtcmd_compute_setpso *body = (struct wmtcmd_compute_setpso *)next;\n"
+    "      if (!body->pso) {\n"
+    "        wmt_nil_pso_note(1);\n"
+    "        if (wmt_nil_pso_skip_on()) {\n"
+    "          nil_pso = YES;\n"
+    "          break;\n"
+    "        }\n"
+    "      } else {\n"
+    "        nil_pso = NO;\n"
+    "      }\n"
+    "      if (!(skip_same && body->pso && body->pso == last_pso &&\n"
+    "            threadgroup_size.width == body->threadgroup_size.width &&\n"
+    "            threadgroup_size.height == body->threadgroup_size.height &&\n"
+    "            threadgroup_size.depth == body->threadgroup_size.depth))\n"
+    "        [encoder setComputePipelineState:(id<MTLComputePipelineState>)body->pso];\n"
+    "      last_pso = body->pso;\n"
+    "      threadgroup_size.width = body->threadgroup_size.width;\n"
+    "      threadgroup_size.height = body->threadgroup_size.height;\n"
+    "      threadgroup_size.depth = body->threadgroup_size.depth;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTComputeCommandSetBuffer: {\n"
+    "      struct wmtcmd_compute_setbuffer *body = (struct wmtcmd_compute_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"compute setBuffer\");\n"
+    "      [encoder setBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_off[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTComputeCommandSetBufferOffset: {\n"
+    "      struct wmtcmd_compute_setbufferoffset *body = (struct wmtcmd_compute_setbufferoffset *)next;\n"
+    "      if (skip_same && body->index < 32 && last_off[body->index] == body->offset)\n"
+    "        break;\n"
+    "      [encoder setBufferOffset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_off[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n",
+    marker="if (skip_same && body->index < 32 && last_off[body->index] == body->offset)\n        break;\n      [encoder setBufferOffset:body->offset atIndex:body->index];",
+)
+must(
+    unix,
+    "    case WMTComputeCommandSetBytes: {\n"
+    "      struct wmtcmd_compute_setbytes *body = (struct wmtcmd_compute_setbytes *)next;\n"
+    "      wmt_census_sidecar_bytes(body->length);\n"
+    "      [encoder setBytes:body->bytes.ptr length:body->length atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n",
+    "    case WMTComputeCommandSetBytes: {\n"
+    "      struct wmtcmd_compute_setbytes *body = (struct wmtcmd_compute_setbytes *)next;\n"
+    "      wmt_census_sidecar_bytes(body->length);\n"
+    "      [encoder setBytes:body->bytes.ptr length:body->length atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_off[body->index] = ~0ull;\n"
+    "      break;\n"
+    "    }\n",
+    marker="last_off[body->index] = ~0ull;",
+)
+must(
+    unix,
+    "  id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;\n"
+    "  if (c11_active()) c11_commands(encoder, next);   /* dx11-capture */\n"
+    "  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */\n",
+    "  id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;\n"
+    "  if (c11_active()) c11_commands(encoder, next);   /* dx11-capture */\n"
+    "  BOOL nil_pso = NO; /* [nil-pso-skip] only ever YES with the switch on */\n"
+    "  const int skip_same = wmt_skip_redundant_on();\n"
+    "  obj_handle_t last_pso = 0;\n"
+    "  uint64_t last_voff[32], last_foff[32], last_moff[32], last_ooff[32];\n"
+    "  memset(last_voff, 0xff, sizeof last_voff);\n"
+    "  memset(last_foff, 0xff, sizeof last_foff);\n"
+    "  memset(last_moff, 0xff, sizeof last_moff);\n"
+    "  memset(last_ooff, 0xff, sizeof last_ooff);\n",
+    marker="uint64_t last_voff[32], last_foff[32], last_moff[32], last_ooff[32];",
+)
+must(
+    unix,
+    "    case WMTRenderCommandSetVertexBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setVertexBuffer\");\n"
+    "      [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetVertexBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      [encoder setVertexBufferOffset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetFragmentBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setFragmentBuffer\");\n"
+    "      [encoder setFragmentBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetFragmentBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      [encoder setFragmentBufferOffset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetMeshBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setMeshBuffer\");\n"
+    "      [encoder setMeshBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetMeshBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      [encoder setMeshBufferOffset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetObjectBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setObjectBuffer\");\n"
+    "      [encoder setObjectBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetObjectBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      [encoder setObjectBufferOffset:body->offset atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n",
+    "    case WMTRenderCommandSetVertexBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setVertexBuffer\");\n"
+    "      [encoder setVertexBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_voff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetVertexBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      if (skip_same && body->index < 32 && last_voff[body->index] == body->offset)\n"
+    "        break;\n"
+    "      [encoder setVertexBufferOffset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_voff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetFragmentBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setFragmentBuffer\");\n"
+    "      [encoder setFragmentBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_foff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetFragmentBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      if (skip_same && body->index < 32 && last_foff[body->index] == body->offset)\n"
+    "        break;\n"
+    "      [encoder setFragmentBufferOffset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_foff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetMeshBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setMeshBuffer\");\n"
+    "      [encoder setMeshBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_moff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetMeshBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      if (skip_same && body->index < 32 && last_moff[body->index] == body->offset)\n"
+    "        break;\n"
+    "      [encoder setMeshBufferOffset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_moff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetObjectBuffer: {\n"
+    "      struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;\n"
+    "      wmt_stale_check(body->buffer, \"render setObjectBuffer\");\n"
+    "      [encoder setObjectBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_ooff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n"
+    "    case WMTRenderCommandSetObjectBufferOffset: {\n"
+    "      struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;\n"
+    "      if (skip_same && body->index < 32 && last_ooff[body->index] == body->offset)\n"
+    "        break;\n"
+    "      [encoder setObjectBufferOffset:body->offset atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_ooff[body->index] = body->offset;\n"
+    "      break;\n"
+    "    }\n",
+    marker="if (skip_same && body->index < 32 && last_voff[body->index] == body->offset)",
+)
+must(
+    unix,
+    "    case WMTRenderCommandSetFragmentBytes: {\n"
+    "      struct wmtcmd_render_setbytes *body = (struct wmtcmd_render_setbytes *)next;\n"
+    "      wmt_census_sidecar_bytes(body->length);\n"
+    "      [encoder setFragmentBytes:body->bytes.ptr length:body->length atIndex:body->index];\n"
+    "      break;\n"
+    "    }\n",
+    "    case WMTRenderCommandSetFragmentBytes: {\n"
+    "      struct wmtcmd_render_setbytes *body = (struct wmtcmd_render_setbytes *)next;\n"
+    "      wmt_census_sidecar_bytes(body->length);\n"
+    "      [encoder setFragmentBytes:body->bytes.ptr length:body->length atIndex:body->index];\n"
+    "      if (body->index < 32)\n"
+    "        last_foff[body->index] = ~0ull;\n"
+    "      break;\n"
+    "    }\n",
+    marker="last_foff[body->index] = ~0ull;",
+)
+must(
+    unix,
+    "    case WMTRenderCommandSetPSO: {\n"
+    "      struct wmtcmd_render_setpso *body = (struct wmtcmd_render_setpso *)next;\n"
+    "      if (!body->pso) {\n"
+    "        wmt_nil_pso_note(0);\n"
+    "        if (wmt_nil_pso_skip_on() || wmt_async_pso_on()) {\n"
+    "          nil_pso = YES;\n"
+    "          break;\n"
+    "        }\n"
+    "      } else {\n"
+    "        nil_pso = NO;\n"
+    "      }\n"
+    "      [encoder setRenderPipelineState:(id<MTLRenderPipelineState>)body->pso];\n"
+    "      break;\n"
+    "    }\n",
+    "    case WMTRenderCommandSetPSO: {\n"
+    "      struct wmtcmd_render_setpso *body = (struct wmtcmd_render_setpso *)next;\n"
+    "      if (!body->pso) {\n"
+    "        wmt_nil_pso_note(0);\n"
+    "        if (wmt_nil_pso_skip_on() || wmt_async_pso_on()) {\n"
+    "          nil_pso = YES;\n"
+    "          break;\n"
+    "        }\n"
+    "      } else {\n"
+    "        nil_pso = NO;\n"
+    "      }\n"
+    "      if (!(skip_same && body->pso && body->pso == last_pso))\n"
+    "        [encoder setRenderPipelineState:(id<MTLRenderPipelineState>)body->pso];\n"
+    "      last_pso = body->pso;\n"
+    "      break;\n"
+    "    }\n",
+    marker="if (!(skip_same && body->pso && body->pso == last_pso))\n        [encoder setRenderPipelineState:",
 )
 
 print("F1 LPM performance patch applied")

@@ -20,11 +20,17 @@ enum PerformanceLab {
         var rebuildShaderSlots = false
         var prefetchReadyAlways = false
         var fexL1128k = false
+        var drawScale75 = false
+        var drawScale50 = false
+        var fexMaxInst = false
+        var skipOcclusion = false
+        var skipScreenFx = false
 
         var anyOn: Bool {
             counters || ecoNative || fexDiskCache || stateSkip
                 || asyncPso || appleFeatures || relaxedTso || reducedX87
                 || keepPassOrder || rebuildShaderSlots || prefetchReadyAlways || fexL1128k
+                || drawScale75 || drawScale50 || fexMaxInst || skipOcclusion || skipScreenFx
         }
 
         init() {}
@@ -44,6 +50,11 @@ enum PerformanceLab {
             rebuildShaderSlots = try c.decodeIfPresent(Bool.self, forKey: .rebuildShaderSlots) ?? false
             prefetchReadyAlways = try c.decodeIfPresent(Bool.self, forKey: .prefetchReadyAlways) ?? false
             fexL1128k = try c.decodeIfPresent(Bool.self, forKey: .fexL1128k) ?? false
+            drawScale75 = try c.decodeIfPresent(Bool.self, forKey: .drawScale75) ?? false
+            drawScale50 = try c.decodeIfPresent(Bool.self, forKey: .drawScale50) ?? false
+            fexMaxInst = try c.decodeIfPresent(Bool.self, forKey: .fexMaxInst) ?? false
+            skipOcclusion = try c.decodeIfPresent(Bool.self, forKey: .skipOcclusion) ?? false
+            skipScreenFx = try c.decodeIfPresent(Bool.self, forKey: .skipScreenFx) ?? false
         }
     }
 
@@ -63,6 +74,10 @@ enum PerformanceLab {
         "MADEIRA_DXMT_ARG_REUSE",
         "MADEIRA_DXMT_PSO_PREFETCH_READY",
         "MADEIRA_FEX_L1_128K",
+        "MADEIRA_LAB_DRAW_SCALE",
+        "FEX_MAXINST",
+        "MADEIRA_DXMT_SKIP_OCCLUSION",
+        "MADEIRA_SCREEN_FX",
     ]
 
     private static let defaults = UserDefaults.standard
@@ -84,6 +99,18 @@ enum PerformanceLab {
         } else if let data = try? JSONEncoder().encode(options) {
             defaults.set(data, forKey: storageKey(for: id))
         }
+    }
+
+    /// 50% wins when both resolution switches are on. Off leaves the chosen size.
+    static func scaledResolution(_ size: String, for id: UUID) -> String {
+        let opts = options(for: id)
+        let scale = opts.drawScale50 ? 50 : opts.drawScale75 ? 75 : 100
+        guard scale < 100 else { return size }
+        let parts = size.lowercased().split(separator: "x")
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 else { return size }
+        let nw = max(320, (w * scale / 100) & ~1)
+        let nh = max(240, (h * scale / 100) & ~1)
+        return "\(nw)x\(nh)"
     }
 
     /// Drop keys this lab set for the previous game. Game config is applied after this.
@@ -115,7 +142,15 @@ enum PerformanceLab {
         if opts.rebuildShaderSlots { setOwned("MADEIRA_DXMT_ARG_REUSE", "0") }
         if opts.prefetchReadyAlways { setOwned("MADEIRA_DXMT_PSO_PREFETCH_READY", "0") }
         if opts.fexL1128k { setOwned("MADEIRA_FEX_L1_128K", "1") }
-        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0) keepPassOrder=\(opts.keepPassOrder ? 1 : 0) rebuildSlots=\(opts.rebuildShaderSlots ? 1 : 0) prefetchReady=\(opts.prefetchReadyAlways ? 1 : 0) l1_128k=\(opts.fexL1128k ? 1 : 0)")
+        if opts.drawScale50 { setOwned("MADEIRA_LAB_DRAW_SCALE", "50") }
+        else if opts.drawScale75 { setOwned("MADEIRA_LAB_DRAW_SCALE", "75") }
+        if opts.fexMaxInst { setOwned("FEX_MAXINST", "15000") }
+        if opts.skipOcclusion { setOwned("MADEIRA_DXMT_SKIP_OCCLUSION", "1") }
+        if opts.skipScreenFx {
+            setOwned("MADEIRA_SCREEN_FX", "0")
+            ScreenEffects.atLaunch(["env.MADEIRA_SCREEN_FX": "0"])
+        }
+        LogStore.shared.log("[perf-lab] \(entry.title): counters=\(opts.counters ? 1 : 0) ecoNative=\(opts.ecoNative ? 1 : 0) fexCache=\(opts.fexDiskCache ? 1 : 0) stateSkip=\(opts.stateSkip ? 1 : 0) asyncPso=\(opts.asyncPso ? 1 : 0) apple=\(opts.appleFeatures ? 1 : 0) relaxedTso=\(opts.relaxedTso ? 1 : 0) x87=\(opts.reducedX87 ? 1 : 0) keepPassOrder=\(opts.keepPassOrder ? 1 : 0) rebuildSlots=\(opts.rebuildShaderSlots ? 1 : 0) prefetchReady=\(opts.prefetchReadyAlways ? 1 : 0) l1_128k=\(opts.fexL1128k ? 1 : 0) scale75=\(opts.drawScale75 ? 1 : 0) scale50=\(opts.drawScale50 ? 1 : 0) maxInst=\(opts.fexMaxInst ? 1 : 0) skipOcc=\(opts.skipOcclusion ? 1 : 0) skipFx=\(opts.skipScreenFx ? 1 : 0)")
         // Session UI starts before this launch worker exports the switches, so the
         // first sampler begin saw counters off. Start it now that they are set.
         if opts.counters {
@@ -275,7 +310,28 @@ struct PerformanceLabSettings: View {
             } header: {
                 Text("Experimental")
             } footer: {
-                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, starts those compiles when a draw is ready, skips identical binds, and the FEX lookup cache can grow to 256K entries.")
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass iOS power or thermal management. Direct3D 11 already keeps compiled Metal pipelines between runs, starts those compiles when a draw is ready, skips identical binds, merges matching render passes, and the FEX lookup cache can grow to 256K entries.")
+            }
+            Section {
+                toggle("Draw at 75% resolution",
+                       note: "Starts this game at 75% of its chosen width and height. The GPU shades fewer pixels, which can lower heat and raise FPS when fill rate matters. The picture is softer. 50% wins if both resolution switches are on.",
+                       keyPath: \.drawScale75)
+                toggle("Draw at 50% resolution",
+                       note: "Starts this game at half its chosen width and height. A larger GPU and thermal cut than 75%, and a softer picture. Use this when a Low Power Mode race is hot or GPU-heavy.",
+                       keyPath: \.drawScale50)
+                toggle("FEX: larger translation blocks",
+                       note: "Raises FEX MaxInst from 5000 to 15000 so one translated block can hold more x86 instructions. Fewer dispatcher exits can raise FPS. A first visit to new code can hitch while the larger block compiles.",
+                       keyPath: \.fexMaxInst)
+                toggle("Skip occlusion queries",
+                       note: "Does not count Metal visibility samples. Queries report that the object was visible. Can save encode and GPU work. Lens flare, occlusion culling, or a query-based effect can look wrong.",
+                       keyPath: \.skipOcclusion)
+                toggle("Skip screen effects",
+                       note: "Turns off this game's screen effects for the session: sharpen, bloom, FXAA, LUTs and the other present filters. Saves a present pass when those effects are on.",
+                       keyPath: \.skipScreenFx)
+            } header: {
+                Text("Frame rate and thermals")
+            } footer: {
+                Text("Off by default. Restart the game after changing a switch. These options do not bypass Low Power Mode or thermal management.")
             }
             Section {
                 toggle("Keep Metal passes in draw order",

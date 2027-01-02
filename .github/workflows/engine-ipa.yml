@@ -66,6 +66,14 @@ jobs:
           grep -n "d3d11-arg-reuse" madeira-src/dxmt/src/d3d11/d3d11_context_impl.cpp
           grep -n "d3d11-pass-reorder" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
           grep -n "fex-l1-256k" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.h
+          grep -n "d3d11-argbuf-merge-default" madeira-src/dxmt/src/dxmt/dxmt_context.cpp
+          grep -n "d3d11-table-reuse" madeira-src/dxmt/src/dxmt/dxmt_context.hpp
+          grep -n "fex-l1-start-128k" madeira-src/FEX/FEXCore/Source/Interface/Core/LookupCache.cpp
+          grep -n "d3d11-skip-occlusion" madeira-src/dxmt/src/d3d11/d3d11_context_imm.cpp
+          grep -n "d3d11-skip-occlusion-deferred" madeira-src/dxmt/src/d3d11/d3d11_context_def.cpp
+          grep -n "d3d11-flush-skip-same" madeira-src/dxmt/src/winemetal/unix/winemetal_unix.c
+          grep -n "Draw at 75% resolution" madeira-src/app/Madeira/PerformanceLab.swift
+          grep -n "PerformanceLab.scaledResolution" madeira-src/app/Madeira/Library.swift
           grep -n "Keep Metal passes in draw order" madeira-src/app/Madeira/PerformanceLab.swift
           grep -n "resolved under Documents" madeira-src/dxmt/src/winemetal/unix/winemetal_unix.c
           ! grep -n "Hold 40 FPS in Low Power Mode" madeira-src/app/Madeira/PerformanceLab.swift
